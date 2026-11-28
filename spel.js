@@ -1,5 +1,6 @@
 // Zoutvoet-eiland — 3D-avonturenspel (three.js)
 import * as THREE from 'three';
+import * as online from './online.js';
 import { mergeGeometries as _merge } from 'three/addons/utils/BufferGeometryUtils.js';
 const mergeGeometries = gs => _merge(gs.map(g => g.index ? g.toNonIndexed() : g));
 
@@ -467,11 +468,15 @@ const telPlanken = () => S.gepakt.filter(i => i.startsWith('plank')).length;
 const telSchelpen = () => S.gepakt.filter(i => i.startsWith('schelp')).length;
 const totaalSchelpen = items.filter(i => i.soort === 'schelp').length;
 const alleOnderdelen = () => telPlanken() >= 3 && S.touw && S.zeil;
+let gebruiker = null, mijnNaam = 'Zeeman';
+const opslagSleutel = () => OPSLAG + (gebruiker ? '-' + gebruiker.uid : '');
 function bewaar() {
-  S.pos = [speler.position.x, speler.position.y, speler.position.z]; S.bootPos = [boot.position.x, boot.position.z]; S.bootRicht = bootRicht;
-  try { localStorage.setItem(OPSLAG, JSON.stringify(S)); } catch { }
+  if (!spelBezig) return;
+  S.pos = [speler.position.x, speler.position.y, speler.position.z]; S.bootPos = [boot.position.x, boot.position.z]; S.bootRicht = bootRicht; S.bewaardOp = Date.now();
+  try { localStorage.setItem(opslagSleutel(), JSON.stringify(S)); } catch { }
+  if (gebruiker) online.bewaarOpslag(S);
 }
-let bewaard = null; try { bewaard = JSON.parse(localStorage.getItem(OPSLAG) || 'null'); } catch { }
+let bewaard = null;
 
 // ---------- geluid ----------
 let ac = null, geluidAan = localStorage.getItem('zoutvoet-geluid') !== 'uit', golfGain = null, hoofdGain = null;
@@ -569,6 +574,7 @@ function tekenKaart() {
   if (S.fase > 0 && !S.touw) stip(ruine.x, ruine.z, '#ffd27a', 5, 'Ruïne (touw)');
   if (S.kaart && !S.schat) { const [a, b] = naarKaart(schatPos.x, schatPos.z), r = 7 / zoom * 1.6; g.strokeStyle = '#e02020'; g.lineWidth = 3 / zoom * 1.6; g.beginPath(); g.moveTo(a - r, b - r); g.lineTo(a + r, b + r); g.moveTo(a + r, b - r); g.lineTo(a - r, b + r); g.stroke(); }
   stip(boot.position.x, boot.position.z, '#ffffff', 4, S.boot ? 'Boot' : 'Wrak');
+  for (const o of anderen.values()) stip(o.pop.position.x, o.pop.position.z, o.kleurCss, 4.5, o.naam);
   // speler
   const [a, b] = naarKaart(speler.position.x, speler.position.z), rr = 1 / zoom * 1.6;
   g.translate(a, b); g.rotate(-kijkRicht() + Math.PI);
@@ -581,6 +587,8 @@ $('kaartje').addEventListener('pointerdown', e => { e.stopPropagation(); $('kaar
 // ---------- invoer ----------
 const toets = {};
 addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'KeyT' && spelBezig && chatActief && !inGesprek()) { e.preventDefault(); openChat(); return; }
   if (e.repeat && (e.code === 'KeyE' || e.code === 'Space')) { e.preventDefault(); return; }
   toets[e.code] = true;
   if (!spelBezig) return;
@@ -623,6 +631,7 @@ $('b-hulp').onclick = () => toonHulp();
 function toonHulp() { praat(mobiel ? [['Besturing', 'Sleep links op het scherm om te lopen (ver duwen = rennen) en rechts om de camera te draaien. Met ✋ pak je dingen op, praat je en ga je aan boord.'], ['Besturing', 'Tik op het kaartje rechtsboven voor de grote kaart. Je voortgang wordt automatisch bewaard.']] : [['Besturing', 'WASD of pijltjes: lopen · Shift: rennen · Spatie: springen · E: oppakken, praten, aan boord gaan.'], ['Besturing', 'Sleep met de muis om de camera te draaien, scroll om te zoomen. M: grote kaart. Je voortgang wordt automatisch bewaard.']]); }
 
 // ---------- speler & camera ----------
+let animStaat = 0, spelerV = 0;
 let snelheid = new THREE.Vector3(), opGrond = true, loopFase = 0, kijkHoek = 0, inBoot = false, bootRicht = 0, bootSnelheid = 0, graven = 0, zwemt = false;
 const kijkRicht = () => inBoot ? bootRicht : kijkHoek;
 function zetSpelerOp(x, z) { speler.position.set(x, Math.max(hoogte(x, z), -0.9), z); snelheid.set(0, 0, 0); }
@@ -681,24 +690,26 @@ function updateSpeler(dt, t) {
   speler.rotation.set(0, kijkHoek, 0);
   const hor = Math.hypot(snelheid.x, snelheid.z);
   loopFase += dt * (zwemt ? 4 : 2.2 + hor * 1.35);
+  animStaat = graven > 0 ? 4 : zwemt ? 1 : !opGrond ? 2 : 0; spelerV = hor;
   if (graven > 0) animeer(speler, t * 8, 1, 'graven');
   else if (zwemt) { animeer(speler, loopFase, 1, 'zwemmen'); speler.rotation.x = hor > 0.5 ? 0.9 : 0.2; }
   else if (!opGrond) animeer(speler, loopFase, 1, 'lucht');
   else animeer(speler, loopFase, klem(hor / 4.8, 0, 1));
 }
 
-function landInBuurt(p, maxR = 7) {
+function landInBuurt(p, maxR = 22) {
   let best = null;
-  for (let r = 2.5; r <= maxR; r += 1) for (let a = 0; a < 6.28; a += 0.39) { const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r, h = hoogte(x, z); if (h > 0.25 && h < 5 && helling(x, z) < 0.8) { if (!best || r < best.r) best = { x, z, r }; } if (best) return best; }
+  for (let r = 2.5; r <= maxR; r += 1) for (let a = 0; a < 6.28; a += 0.2) { const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r, h = hoogte(x, z); if (h > 0.25 && h < 5 && helling(x, z) < 0.8) { if (!best || r < best.r) best = { x, z, r }; } if (best) return best; }
   return best;
 }
 function updateBoot(dt, t) {
+  animStaat = 3; spelerV = 0;
   const inv = inGesprek() ? { x: 0, y: 0 } : invoerVector();
   bootSnelheid = lerp(bootSnelheid, inv.y * (inv.y > 0 ? 15 : 4), 1 - Math.exp(-1.2 * dt));
   bootRicht -= inv.x * dt * (0.5 + Math.min(Math.abs(bootSnelheid), 8) * 0.12) * Math.sign(bootSnelheid || 1);
   const nx = boot.position.x + Math.sin(bootRicht) * bootSnelheid * dt, nz = boot.position.z + Math.cos(bootRicht) * bootSnelheid * dt;
-  const voor = { x: nx + Math.sin(bootRicht) * 3 * Math.sign(bootSnelheid || 1), z: nz + Math.cos(bootRicht) * 3 * Math.sign(bootSnelheid || 1) };
-  if (hoogte(voor.x, voor.z) < -0.9 && Math.hypot(nx - 60, nz - 40) < 650) { boot.position.x = nx; boot.position.z = nz; }
+  const voor = { x: nx + Math.sin(bootRicht) * 2.5 * Math.sign(bootSnelheid || 1), z: nz + Math.cos(bootRicht) * 2.5 * Math.sign(bootSnelheid || 1) };
+  if (hoogte(voor.x, voor.z) < -0.5 && Math.hypot(nx - 60, nz - 40) < 650) { boot.position.x = nx; boot.position.z = nz; }
   else { if (Math.abs(bootSnelheid) > 3) { geluid.plons(); } bootSnelheid *= -0.2; }
   updateBootDrijven(t);
   boot.rotation.z += -inv.x * Math.min(bootSnelheid, 10) * 0.012;
@@ -734,11 +745,15 @@ function updateCamera(dt) {
 }
 
 // ---------- interactie ----------
-let huidigDoel = null;
+let huidigDoel = null, landCache = { t: 0, x: 0, z: 0, land: null };
 function zoekDoel() {
   const p = speler.position;
   const opties = [];
-  if (inBoot) { const land = landInBuurt(boot.position, 10); if (land) opties.push({ d: 0, tekst: 'Aan land gaan', doe: () => uitBoot(land) }); return opties[0] || null; }
+  if (inBoot) { // zoeken kost wat rekenwerk: hooguit 4× per seconde, en alleen als de boot een stuk is opgeschoven
+    const nu = performance.now();
+    if (nu - landCache.t > 250 || Math.hypot(boot.position.x - landCache.x, boot.position.z - landCache.z) > 1.5) landCache = { t: nu, x: boot.position.x, z: boot.position.z, land: landInBuurt(boot.position) };
+    const land = landCache.land; return land ? { d: 0, tekst: 'Aan land gaan', doe: () => uitBoot(land) } : null;
+  }
   for (const it of items) { if (S.gepakt.includes(it.id)) continue; const d = p.distanceTo(it.obj.position); const r = it.soort === 'kist' ? 2.6 : 2.2; if (d < r) opties.push({ d, tekst: it.soort === 'kist' ? 'Kist openen' : it.soort === 'plank' ? 'Plank oppakken' : 'Schelp oppakken', doe: () => pakOp(it) }); }
   const dj = p.distanceTo(joost.position); if (dj < 3.4) opties.push({ d: dj, tekst: 'Praat met Joost', doe: praatMetJoost });
   const db = Math.hypot(p.x - boot.position.x, p.z - boot.position.z);
@@ -748,7 +763,7 @@ function zoekDoel() {
   opties.sort((a, b) => a.d - b.d);
   return opties[0] || null;
 }
-function actie() { if (inGesprek()) return volgendeRegel(); if (graven > 0) return; huidigDoel = zoekDoel(); if (huidigDoel) huidigDoel.doe(); }
+function actie() { if (inGesprek()) return volgendeRegel(); if (graven > 0) return; landCache.t = 0; huidigDoel = zoekDoel(); if (huidigDoel) huidigDoel.doe(); }
 const vliegers = [];
 function pakOp(it) {
   S.gepakt.push(it.id); it.gloed.visible = false;
@@ -796,7 +811,7 @@ function repareer() {
   });
 }
 function inDeBoot() { inBoot = true; S.inBoot = true; bootSnelheid = 0; melding(mobiel ? 'Duw de stok vooruit om te varen' : 'W/S: gas · A/D: sturen · E: aan land'); bewaar(); }
-function uitBoot(land) { inBoot = false; S.inBoot = false; zetSpelerOp(land.x, land.z); speler.rotation.set(0, kijkHoek, 0); bootSnelheid = 0; if (golfGain) golfGain.gain.value = 0.15; bewaar(); }
+function uitBoot(land) { melding('Je waadt aan land'); inBoot = false; S.inBoot = false; zetSpelerOp(land.x, land.z); speler.rotation.set(0, kijkHoek, 0); bootSnelheid = 0; if (golfGain) golfGain.gain.value = 0.15; bewaar(); }
 function graaf() {
   graven = 2.2; geluid.hamer();
   zandDeeltjes(2.2);
@@ -851,13 +866,111 @@ function updateDag(dt) {
   const uur = (S.tijd * 24 + 24) % 24; $('klok').textContent = `${hoog > 0 ? '☀️' : '🌙'} ${String(Math.floor(uur)).padStart(2, '0')}:${String(Math.floor(uur % 1 * 60)).padStart(2, '0')}`;
 }
 
+// ---------- andere spelers ----------
+const anderen = new Map(); // uid -> {pop, label, ballon, boot, doel, naam, fase, laatst}
+let chatActief = false;
+function tekstSprite(tekst, { grootte = 0.5, achter = 'rgba(10,30,42,.72)', kleur = '#fff', max = 30 } = {}) {
+  const t = tekst.length > max ? tekst.slice(0, max - 1) + '…' : tekst;
+  const c = document.createElement('canvas'), g = c.getContext('2d'), f = '600 40px system-ui,sans-serif';
+  g.font = f; const w = Math.ceil(g.measureText(t).width) + 36; c.width = w; c.height = 64;
+  g.font = f; g.fillStyle = achter; g.beginPath(); g.roundRect(0, 0, w, 64, 22); g.fill();
+  g.fillStyle = kleur; g.textBaseline = 'middle'; g.fillText(t, 18, 34);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, transparent: true }));
+  s.scale.set(w / 64 * grootte, grootte, 1); return s;
+}
+function zetBallon(houder, tekst) {
+  if (houder.userData.ballon) { houder.remove(houder.userData.ballon); houder.userData.ballon.material.map.dispose(); }
+  const b = tekstSprite(tekst, { grootte: 0.42, achter: 'rgba(255,250,235,.95)', kleur: '#1d2a30', max: 60 });
+  b.position.y = 3.25; houder.add(b); houder.userData.ballon = b; houder.userData.ballonTot = klok.elapsedTime + 7;
+}
+function kleurVan(uid) { let h = 0; for (const ch of uid) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; }
+function maakAnder(uid, d) {
+  const h = kleurVan(uid), shirt = new THREE.Color().setHSL((h % 360) / 360, 0.6, 0.45);
+  const huiden = [0xf0c8a0, 0xd9a47a, 0xa8754f, 0x7a4f32, 0xf5d5b8], hoeden = [0xf2c230, 0xd8462f, 0x2c7a4b, 0x3a6fd8, 0xffffff, 0x8b5a2b];
+  const pop = maakPoppetje({ shirt: shirt.getHex(), streep: 0xf2f2f2, broek: 0x3c4a5e, huid: huiden[h % huiden.length], hoed: (h >>> 3) % 3 === 0 ? 'pet' : 'zuidwester', hoedKl: hoeden[(h >>> 5) % hoeden.length] });
+  const label = tekstSprite(d.naam || 'Zeeman'); label.position.y = 2.7; pop.add(label);
+  pop.position.set(d.x, d.y, d.z); scene.add(pop);
+  const b = maakBoot(); b.userData.zeil.visible = true; b.userData.gaten.forEach(g => g.visible = false); b.visible = false; scene.add(b);
+  const o = { pop, label, boot: b, doel: d, naam: d.naam || 'Zeeman', fase: 0, laatst: performance.now(), kleurCss: '#' + shirt.getHexString() };
+  anderen.set(uid, o); werkOnline();
+  if (spelBezig) melding(`👋 ${o.naam} is op het eiland`);
+  return o;
+}
+function opSpeler(uid, d) {
+  if (!d || typeof d.x !== 'number' || typeof d.z !== 'number') return;
+  if (d.t && Date.now() - d.t > 120000) return; // achtergebleven (vastgelopen browser)
+  const o = anderen.get(uid) || maakAnder(uid, d);
+  if (d.naam && d.naam !== o.naam) { o.naam = d.naam; o.pop.remove(o.label); o.label = tekstSprite(d.naam); o.label.position.y = 2.7; o.pop.add(o.label); }
+  o.doel = d; o.laatst = performance.now();
+}
+function opWeg(uid) {
+  const o = anderen.get(uid); if (!o) return;
+  scene.remove(o.pop, o.boot); anderen.delete(uid); werkOnline();
+  if (spelBezig) melding(`${o.naam} heeft het eiland verlaten`);
+}
+function updateAnderen(dt, t) {
+  const nu = performance.now();
+  for (const [uid, o] of anderen) {
+    if (nu - o.laatst > 25000) { opWeg(uid); continue; } // geen hartslag meer
+    const d = o.doel, k = 1 - Math.exp(-9 * dt), p = o.pop.position;
+    if (p.distanceTo(new THREE.Vector3(d.x, d.y, d.z)) > 30) p.set(d.x, d.y, d.z); else p.lerp(new THREE.Vector3(d.x, d.y, d.z), k);
+    o.pop.rotation.y = hoekLerp(o.pop.rotation.y, d.r || 0, k);
+    const v = d.v || 0;
+    o.fase += dt * (d.a === 1 ? 4 : 2.2 + v * 1.35);
+    o.pop.rotation.x = d.a === 1 ? (v > 0.5 ? 0.9 : 0.2) : 0;
+    if (d.a === 3 && typeof d.bx === 'number') {
+      o.boot.visible = true;
+      o.boot.position.x = lerp(o.boot.position.x, d.bx, o.bootGezien ? k : 1); o.boot.position.z = lerp(o.boot.position.z, d.bz, o.bootGezien ? k : 1); o.bootGezien = true;
+      o.boot.position.y = golf(o.boot.position.x, o.boot.position.z, t) - 0.35;
+      o.boot.rotation.set(0, hoekLerp(o.boot.rotation.y, d.br || 0, k), 0);
+      o.boot.userData.mast.rotation.y = Math.sin(t * 0.7) * 0.15;
+      animeer(o.pop, 0, 0, 'zitten');
+    } else {
+      o.boot.visible = false; o.bootGezien = false;
+      animeer(o.pop, o.fase, klem(v / 4.8, 0, 1), d.a === 1 ? 'zwemmen' : d.a === 2 ? 'lucht' : d.a === 4 ? 'graven' : 'lopen');
+    }
+    const ballon = o.pop.userData.ballon; if (ballon) ballon.visible = t < o.pop.userData.ballonTot;
+  }
+  const mb = speler.userData.ballon; if (mb) mb.visible = t < speler.userData.ballonTot;
+}
+let stuurTimer = 0, hartslag = 0, laatstGestuurd = '';
+function stuurPositie(dt) {
+  if (!chatActief) return;
+  stuurTimer -= dt; hartslag -= dt; if (stuurTimer > 0) return; stuurTimer = 0.15;
+  const r2 = v => Math.round(v * 100) / 100;
+  const d = { naam: mijnNaam, x: r2(speler.position.x), y: r2(speler.position.y), z: r2(speler.position.z), r: r2(speler.rotation.y), a: animStaat, v: Math.round(spelerV * 10) / 10 };
+  if (inBoot) { d.bx = r2(boot.position.x); d.bz = r2(boot.position.z); d.br = r2(bootRicht); }
+  const sleutel = JSON.stringify(d);
+  if (sleutel === laatstGestuurd && hartslag > 0) return;
+  laatstGestuurd = sleutel; hartslag = 5; online.stuur(d);
+}
+function werkOnline() {
+  $('online').textContent = `👥 ${anderen.size + 1}`;
+  $('online').title = [mijnNaam + ' (jij)', ...[...anderen.values()].map(o => o.naam)].join('\n');
+}
+$('online').addEventListener('pointerdown', e => { e.stopPropagation(); praat([['Op het eiland', [mijnNaam + ' (jij)', ...[...anderen.values()].map(o => o.naam)].join(' · ')]]); });
+function openChat() { $('chatvak').style.display = 'flex'; $('chatin').value = ''; $('chatin').focus(); for (const k in toets) toets[k] = false; }
+function sluitChat() { $('chatvak').style.display = 'none'; $('chatin').blur(); canvas.focus(); }
+$('chatvak').addEventListener('submit', e => { e.preventDefault(); const t = $('chatin').value.trim(); if (t) online.chat(mijnNaam, t); sluitChat(); });
+$('chatin').addEventListener('keydown', e => { if (e.key === 'Escape') sluitChat(); e.stopPropagation(); });
+$('b-chat').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); openChat(); });
+function opChat(m) {
+  if (!m || typeof m.tekst !== 'string') return;
+  melding(`💬 ${m.naam}: ${m.tekst}`);
+  const houder = gebruiker && m.uid === gebruiker.uid ? speler : anderen.get(m.uid)?.pop;
+  if (houder) zetBallon(houder, m.tekst);
+  piep([660, 880], 'sine', 0.06, 0.08);
+}
+
 // ---------- hoofdlus ----------
 const klok = new THREE.Clock();
 let spelBezig = false, bewaarTimer = 0, uiTimer = 0, beelden = 0;
 function lus() {
   const dt = Math.min(klok.getDelta(), 0.05), t = klok.elapsedTime;
   waterUni.uTijd.value = t;
-  if (spelBezig) { S.speeltijd += dt; updateSpeler(dt, t); }
+  if (spelBezig) { S.speeltijd += dt; updateSpeler(dt, t); stuurPositie(dt); }
+  updateAnderen(dt, t);
   if (!inBoot) updateBootDrijven(t);
   updateCamera(dt);
   updateDag(dt);
@@ -915,22 +1028,65 @@ boot.position.copy(wrakPos); bootRicht = strandHoek + Math.PI / 2 + 0.4;
 zetSpelerOp(spelerStart.x, spelerStart.z);
 kijkHoek = Math.atan2(wrakPos.x - spelerStart.x, wrakPos.z - spelerStart.z) + Math.PI;
 camYaw = kijkHoek + Math.PI;
-if (bewaard && bewaard.gepakt) { herstel(bewaard); $('b-start').textContent = 'Verder spelen'; $('b-opnieuw').style.display = 'inline-block'; }
 zetBootStaat(); werkUI();
 camDoel.set(speler.position.x, speler.position.y + 1.6, speler.position.z);
 if (mobiel) { $('uitleg-toetsen').style.display = 'none'; $('uitleg-touch').style.display = 'grid'; }
-$('laden').style.display = 'none'; $('startknoppen').style.display = 'block';
 requestAnimationFrame(lus);
+
+function laadLokaal() { try { return JSON.parse(localStorage.getItem(opslagSleutel()) || 'null'); } catch { return null; } }
+async function kiesOpslag() {
+  let b = laadLokaal();
+  if (gebruiker) { const w = await online.laadOpslag(); if (w && (!b || (w.bewaardOp || 0) > (b.bewaardOp || 0))) b = w; }
+  if (b && b.gepakt) {
+    bewaard = b; herstel(b); zetBootStaat(); werkUI();
+    camDoel.set(speler.position.x, speler.position.y + 1.6, speler.position.z); camYaw = kijkHoek + Math.PI;
+    $('b-start').textContent = 'Verder spelen'; $('b-opnieuw').style.display = 'inline-block';
+  }
+}
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let startStand = 'laden', authGezien = false;
+function toonStart(stand, tekst = '') {
+  if (spelBezig) return;
+  startStand = stand;
+  $('laden').style.display = stand === 'laden' || tekst ? 'block' : 'none'; if (tekst) $('laden').textContent = tekst;
+  $('inlogvak').style.display = stand === 'uit' ? 'block' : 'none';
+  $('startknoppen').style.display = stand === 'in' || stand === 'gast' ? 'block' : 'none';
+  if (stand === 'in') { $('welkom').innerHTML = `Ingelogd als <b>${esc(mijnNaam)}</b>. Andere ingelogde spelers zie je op het eiland.`; $('b-uitlog').textContent = 'Uitloggen'; }
+  if (stand === 'gast') { $('welkom').textContent = 'Je speelt zonder in te loggen: alleen, en je voortgang blijft op dit apparaat.'; $('b-uitlog').textContent = online.staat.geladen ? 'Toch inloggen met Google' : ''; }
+}
+function opInlog(u) {
+  if (spelBezig) return;
+  if (authGezien) { location.reload(); return; } // in- of uitgelogd: schoon opnieuw beginnen met de juiste voortgang
+  authGezien = true;
+  if (startStand === 'gast') { if (u) location.reload(); return; } // al voor 'zonder inloggen' gekozen
+  gebruiker = u; mijnNaam = online.spelerNaam(u);
+  if (u) kiesOpslag().then(() => toonStart('in')); else toonStart('uit');
+}
+online.start(opInlog).then(ok => { if (!ok) kiesOpslag().then(() => toonStart('gast', 'Inloggen lukt nu niet (geen verbinding?). Je kunt wel alleen spelen.')); });
+setTimeout(() => { if (!authGezien && startStand === 'laden') kiesOpslag().then(() => toonStart('gast', 'Inloggen laadt traag. Je kunt alvast alleen spelen.')); }, 9000);
+async function doeLogin() {
+  $('laden').style.display = 'block'; $('laden').textContent = 'Inloggen…';
+  try { await online.login(); if (!online.staat.gebruiker) toonStart(startStand); }
+  catch (e) { $('laden').textContent = 'Inloggen mislukt: ' + (e.code || e.message); }
+}
+$('b-login').onclick = doeLogin;
+$('b-gast').onclick = () => { kiesOpslag().then(() => toonStart('gast')); };
+$('b-uitlog').onclick = () => { if (gebruiker) online.logout(); else if (online.staat.geladen) doeLogin(); };
 
 $('b-start').onclick = () => {
   $('start').style.display = 'none'; $('hud').style.display = 'block';
   spelBezig = true; startGeluid(); klok.getDelta(); canvas.focus();
+  if (gebruiker) {
+    chatActief = online.doeMee({ opSpeler, opWeg, opChat, opStatus: t => melding(t) });
+    document.body.classList.toggle('online', chatActief); werkOnline();
+  }
   if (!bewaard || !bewaard.gepakt) praat([
     ['', 'Je wordt wakker op een warm strand. Je hoofd bonkt. Achter je ligt je boot: lek geslagen, de mast gebroken.'],
     ['', 'Boven op de heuvel zie je een vuurtoren. Misschien woont daar iemand die je kan helpen.'],
-    ['', mobiel ? 'Sleep links om te lopen, rechts om rond te kijken. Met ✋ doe je dingen.' : 'Loop met WASD, kijk rond door te slepen met de muis en gebruik E om dingen te doen.'],
+    ['', mobiel ? 'Sleep links om te lopen, rechts om rond te kijken. Met ✋ doe je dingen.' : 'Loop met WASD, kijk rond door te slepen met de muis en gebruik E om dingen te doen.' + (chatActief ? ' Met T praat je met andere spelers.' : '')],
   ]);
+  else if (gebruiker) melding(`Welkom terug, ${mijnNaam}!`);
 };
-$('b-opnieuw').onclick = () => { if (confirm('Alle voortgang wissen en opnieuw beginnen?')) { localStorage.removeItem(OPSLAG); location.reload(); } };
+$('b-opnieuw').onclick = async () => { if (confirm('Alle voortgang wissen en opnieuw beginnen?')) { localStorage.removeItem(opslagSleutel()); await online.wisOpslag(); location.reload(); } };
 // testhaak (handig voor geautomatiseerde tests)
-window.__spel = { beelden: () => beelden, S, speler, boot, items, hoogte, zetSpelerOp, schatPos, vt, ruine, joostPos, wrakPos };
+window.__spel = { beelden: () => beelden, opSpeler, opWeg, opChat, anderen, S, speler, boot, items, hoogte, zetSpelerOp, schatPos, vt, ruine, joostPos, wrakPos };

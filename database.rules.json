@@ -1,0 +1,27 @@
+{
+  "rules": {
+    "zoutvoet": {
+      "spelers": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['naam', 'x', 'z', 't']) && newData.child('naam').isString() && newData.child('naam').val().length <= 40 && newData.child('x').isNumber() && newData.child('z').isNumber()"
+        }
+      },
+      "opslag": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isString() && newData.val().length < 20000"
+        }
+      },
+      "chat": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
+          ".validate": "newData.hasChildren(['uid', 'naam', 'tekst', 't']) && newData.child('tekst').isString() && newData.child('tekst').val().length <= 200 && newData.child('naam').isString() && newData.child('naam').val().length <= 40 && newData.child('t').val() === now"
+        }
+      }
+    }
+  }
+}

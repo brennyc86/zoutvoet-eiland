@@ -53,7 +53,17 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
 .groot-knop.tweede{background:rgba(255,255,255,.12);color:var(--tekst);box-shadow:none;border:1px solid var(--rand)}
 .klein{font-size:12px;color:var(--meta);margin-top:14px}
 .klein a{color:var(--meta)}
-#laden{color:var(--meta);font-size:14px}
+#laden{color:var(--meta);font-size:14px;margin:8px 0}
+.groot-knop.google{display:inline-flex;align-items:center;gap:10px;background:#fff;color:#1f1f1f;box-shadow:0 4px 18px rgba(255,255,255,.18)}
+.klein2{font-size:13px;color:var(--meta);margin:6px auto 4px;max-width:400px}
+.link{background:none;border:0;color:var(--meta);text-decoration:underline;font:inherit;font-size:14px;cursor:pointer;padding:6px}
+#welkom{margin:4px 0 10px}
+#online{padding:4px 10px;font-size:14px;display:none;pointer-events:auto;cursor:pointer}
+#b-chat{display:none}
+.online #online{display:block}.online #b-chat{display:inline-block}
+#chatvak{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);width:min(520px,calc(100vw - 24px));padding:6px;display:none;gap:6px;z-index:6}
+#chatin{flex:1;min-width:0;background:rgba(0,0,0,.25);border:1px solid var(--rand);border-radius:10px;color:var(--tekst);font:16px system-ui;padding:8px 10px;outline:none}
+.mobiel #chatvak{bottom:auto;top:12px}
 /* aanraakbesturing */
 #touch{display:none}
 .mobiel #touch{display:block}
@@ -85,7 +95,8 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
     <canvas id="kaartje" width="440" height="440" title="Klik om de kaart groter te maken"></canvas>
     <div style="display:flex;gap:6px;align-items:center">
       <div id="klok" class="paneel">06:00</div>
-      <div id="knoppen"><button class="mini" id="b-geluid" title="Geluid aan/uit">🔊</button><button class="mini" id="b-hulp" title="Besturing (H)">?</button></div>
+      <div id="online" class="paneel" title="Spelers op het eiland">👥 1</div>
+      <div id="knoppen"><button class="mini" id="b-chat" title="Iets zeggen (T)">💬</button><button class="mini" id="b-geluid" title="Geluid aan/uit">🔊</button><button class="mini" id="b-hulp" title="Besturing (H)">?</button></div>
     </div>
   </div>
   <div id="meldingen"></div>
@@ -99,6 +110,8 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
   </div>
 </div>
 
+<form id="chatvak" class="paneel" autocomplete="off"><input id="chatin" maxlength="200" placeholder="Zeg iets tegen de andere spelers…" enterkeyhint="send"><button class="mini" type="submit">➤</button></form>
+
 <div id="gesprek" class="paneel"><div class="wie"></div><div class="wat"></div><div class="verder">tik of druk op E ▸</div></div>
 
 <div id="touch">
@@ -111,7 +124,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
   <div class="doos paneel">
     <h1>Zoutvoet-eiland</h1>
     <p class="sub">Een storm, een kapotte boot en een eiland vol geheimen.</p>
-    <p>Je bent gestrand. Verzamel strandgoed, help de oude vuurtorenwachter, repareer je boot en vaar naar de verloren schat van kapitein Zoutvoet.</p>
+    <p>Je bent gestrand. Verzamel strandgoed, help de oude vuurtorenwachter, repareer je boot en vaar naar de verloren schat van kapitein Zoutvoet. Log in met Google om samen met anderen op het eiland te spelen.</p>
     <div class="besturing" id="uitleg-toetsen">
       <kbd>W A S D</kbd><span>lopen (of pijltjes)</span>
       <kbd>Shift</kbd><span>rennen</span>
@@ -119,6 +132,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
       <kbd>E</kbd><span>oppakken, praten, aan boord gaan</span>
       <kbd>Muis slepen</kbd><span>camera draaien, scrollen = zoomen</span>
       <kbd>M</kbd><span>grote kaart</span>
+      <kbd>T</kbd><span>iets zeggen tegen andere spelers</span>
     </div>
     <div class="besturing" id="uitleg-touch" style="display:none">
       <kbd>Links slepen</kbd><span>lopen (ver duwen = rennen)</span>
@@ -127,9 +141,16 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
       <kbd>Kaartje</kbd><span>tik voor de grote kaart</span>
     </div>
     <div id="laden">Eiland wordt opgebouwd…</div>
+    <div id="inlogvak" style="display:none">
+      <button class="groot-knop google" id="b-login"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Inloggen met Google</button>
+      <p class="klein2">Ingelogd speel je onder je Google-naam, zie je andere spelers op het eiland en reist je voortgang mee naar je andere apparaten.</p>
+      <button class="link" id="b-gast">of speel zonder inloggen (alleen)</button>
+    </div>
     <div id="startknoppen" style="display:none">
+      <p id="welkom"></p>
       <button class="groot-knop" id="b-start">Begin avontuur</button>
       <button class="groot-knop tweede" id="b-opnieuw" style="display:none">Opnieuw beginnen</button>
+      <p><button class="link" id="b-uitlog">Uitloggen</button></p>
     </div>
     <p class="klein">AI-gegenereerd spel, gemaakt met Claude naar idee van Brendan Koster · <a href="https://brennyc86.github.io/games/">meer games</a></p>
   </div>
