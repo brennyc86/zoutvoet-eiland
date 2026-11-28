@@ -1,0 +1,936 @@
+// Zoutvoet-eiland — 3D-avonturenspel (three.js)
+import * as THREE from 'three';
+import { mergeGeometries as _merge } from 'three/addons/utils/BufferGeometryUtils.js';
+const mergeGeometries = gs => _merge(gs.map(g => g.index ? g.toNonIndexed() : g));
+
+const $ = id => document.getElementById(id);
+const mobiel = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (mobiel) document.body.classList.add('mobiel');
+const klem = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const glad = (a, b, v) => { const t = klem((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function hoekLerp(a, b, t) { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * t; }
+
+// ---------- ruis & hoogtekaart ----------
+function hash(i, j) {
+  let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function vruis(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbm(x, y) { let s = 0, a = 0.5, f = 1, n = 0; for (let o = 0; o < 5; o++) { s += a * vruis(x * f, y * f); n += a; a *= 0.5; f *= 2.03; } return s / n; }
+
+const EILANDJE = { x: 235, z: 175 };
+const VT_HEUVEL = { x: 48, z: -42 };
+function hoogte(x, z) {
+  const d = Math.hypot(x, z * 1.25);
+  const m = 1 - d / 135;
+  const n = fbm(x * 0.012 + 3.1, z * 0.012 - 1.7);
+  let h = m * 20 + (n - 0.5) * 18 * klem(m + 0.35, 0, 1);
+  h += 15 * Math.exp(-((x - VT_HEUVEL.x) ** 2 + (z - VT_HEUVEL.z) ** 2) / 700);
+  const di = Math.hypot(x - EILANDJE.x, z - EILANDJE.z);
+  const hi = (1 - di / 34) * 7 + (fbm(x * 0.05, z * 0.05) - 0.5) * 2;
+  h = Math.max(h, hi);
+  if (h > 0 && h < 4) h = h * (0.35 + 0.65 * h / 4); // vlakker strand
+  return Math.max(h, -12);
+}
+function golf(x, z, t) { // zelfde formule als de watershader (lokaal: p = (x, -z))
+  const px = x, py = -z;
+  return Math.sin(px * 0.15 + t * 1.2) * 0.25 + Math.sin(py * 0.21 + t * 0.9) * 0.2 + Math.sin((px + py) * 0.35 + t * 1.7) * 0.08;
+}
+function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const R = rng(20261128);
+
+// ---------- renderer & scène ----------
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobiel, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, mobiel ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xbfe3f0, 90, 560);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 2500);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const zon = new THREE.DirectionalLight(0xffffff, 2.6);
+zon.castShadow = true;
+const SM = mobiel ? 1024 : 2048;
+zon.shadow.mapSize.set(SM, SM);
+Object.assign(zon.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 1, far: 320 });
+zon.shadow.bias = -0.0006; zon.shadow.normalBias = 0.04;
+scene.add(zon, zon.target);
+const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x6b5a3a, 1.1);
+scene.add(hemi);
+
+// lucht
+const luchtUni = { boven: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, zonDir: { value: new THREE.Vector3() }, zonKleur: { value: new THREE.Color() } };
+const lucht = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 16), new THREE.ShaderMaterial({
+  uniforms: luchtUni, side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+  fragmentShader: `uniform vec3 boven, horizon, zonDir, zonKleur; varying vec3 vDir;
+    void main(){ vec3 d = normalize(vDir); float y = d.y;
+      vec3 c = mix(horizon, boven, pow(clamp(y,0.0,1.0), 0.55));
+      if (y < 0.0) c = mix(horizon, horizon*0.7, clamp(-y*4.0,0.0,1.0));
+      float s = max(dot(d, zonDir), 0.0);
+      c += zonKleur * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.35);
+      gl_FragColor = vec4(c, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+}));
+lucht.renderOrder = -1;
+scene.add(lucht);
+const sterGeo = new THREE.BufferGeometry(); {
+  const p = []; for (let i = 0; i < 1600; i++) { const u = R() * 2 - 1, th = R() * Math.PI * 2, r = Math.sqrt(1 - u * u); if (u < 0.05) continue; p.push(r * Math.cos(th) * 1400, u * 1400, r * Math.sin(th) * 1400); }
+  sterGeo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+}
+const sterMat = new THREE.PointsMaterial({ color: 0xffffff, size: 2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false });
+const sterren = new THREE.Points(sterGeo, sterMat); scene.add(sterren);
+const maan = new THREE.Mesh(new THREE.SphereGeometry(30, 20, 12), new THREE.MeshBasicMaterial({ color: 0xf2f0e0, fog: false, transparent: true }));
+scene.add(maan);
+
+// ---------- terrein ----------
+const T_MIDDEN = { x: 60, z: 40 }, T_GROOTTE = 500, T_SEG = 250;
+{
+  const g = new THREE.PlaneGeometry(T_GROOTTE, T_GROOTTE, T_SEG, T_SEG);
+  g.rotateX(-Math.PI / 2); g.translate(T_MIDDEN.x, 0, T_MIDDEN.z);
+  const pos = g.attributes.position, kl = [], c = new THREE.Color();
+  const zand = new THREE.Color(0xead79f), natZand = new THREE.Color(0xb59f6e), gras1 = new THREE.Color(0x76b34c), gras2 = new THREE.Color(0x4a8a37), rots = new THREE.Color(0x8b8578), diep = new THREE.Color(0x5d7f78);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), h = hoogte(x, z);
+    pos.setY(i, h);
+    const helling = Math.hypot(hoogte(x + 1, z) - hoogte(x - 1, z), hoogte(x, z + 1) - hoogte(x, z - 1)) / 2;
+    const n = fbm(x * 0.08, z * 0.08);
+    if (h < -0.4) c.copy(natZand).lerp(diep, glad(-0.4, -7, h));
+    else if (h < 1.6 + n * 0.8) c.copy(zand).lerp(natZand, glad(0.3, -0.4, h));
+    else if (helling > 0.85 || h > 24) c.copy(rots).multiplyScalar(0.85 + n * 0.3);
+    else { c.copy(gras1).lerp(gras2, klem(n * 1.4 - 0.2 + h / 40, 0, 1)); if (h < 2.6) c.lerp(zand, glad(2.6, 1.6, h) * 0.6); }
+    kl.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(kl, 3));
+  g.computeVertexNormals();
+  const terrein = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+  terrein.receiveShadow = true;
+  scene.add(terrein);
+}
+
+// ---------- water ----------
+const waterUni = { uTijd: { value: 0 } };
+const waterMat = new THREE.MeshStandardMaterial({ color: 0x1f86ad, roughness: 0.18, metalness: 0.05, transparent: true, opacity: 0.84 });
+waterMat.onBeforeCompile = sh => {
+  sh.uniforms.uTijd = waterUni.uTijd;
+  sh.vertexShader = 'uniform float uTijd;\n' + sh.vertexShader
+    .replace('#include <beginnormal_vertex>', `vec2 pw = (modelMatrix * vec4(position,1.0)).xz * vec2(1.0,-1.0);
+      float dx = cos(pw.x*0.15+uTijd*1.2)*0.0375 + cos((pw.x+pw.y)*0.35+uTijd*1.7)*0.028;
+      float dy = cos(pw.y*0.21+uTijd*0.9)*0.042 + cos((pw.x+pw.y)*0.35+uTijd*1.7)*0.028;
+      vec3 objectNormal = normalize(vec3(-dx, -dy, 1.0));`)
+    .replace('#include <begin_vertex>', `vec3 transformed = vec3(position);
+      transformed.z += sin(pw.x*0.15+uTijd*1.2)*0.25 + sin(pw.y*0.21+uTijd*0.9)*0.2 + sin((pw.x+pw.y)*0.35+uTijd*1.7)*0.08;`);
+};
+const water = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400, 220, 220), waterMat);
+water.rotation.x = -Math.PI / 2;
+water.receiveShadow = true;
+scene.add(water);
+
+// ---------- hulpjes ----------
+const matCache = {};
+const M = (kleur, extra = {}) => { const k = kleur + JSON.stringify(extra); return matCache[k] ||= new THREE.MeshStandardMaterial({ color: kleur, roughness: 0.85, ...extra }); };
+function mesh(geo, mat, x = 0, y = 0, z = 0, schaduw = true) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = schaduw; m.receiveShadow = true; return m; }
+function kleur(geo, hex) { const c = new THREE.Color(hex), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); return geo; }
+const botsers = []; // {x,z,r}
+const camObstakels = []; // objecten waar de camera niet doorheen mag
+const vrijeZones = [];
+const isVrij = (x, z) => vrijeZones.every(v => Math.hypot(x - v.x, z - v.z) > v.r);
+function helling(x, z) { return Math.hypot(hoogte(x + 1, z) - hoogte(x - 1, z), hoogte(x, z + 1) - hoogte(x, z - 1)) / 2; }
+function zoekPlek(hmin, hmax, { maxHelling = 0.6, gebied = 'land', ver = [] } = {}) {
+  for (let i = 0; i < 4000; i++) {
+    let x, z;
+    if (gebied === 'eilandje') { const a = R() * 6.283, r = R() * 28; x = EILANDJE.x + Math.cos(a) * r; z = EILANDJE.z + Math.sin(a) * r; }
+    else { x = -140 + R() * 280; z = -115 + R() * 230; }
+    const h = hoogte(x, z);
+    if (h < hmin || h > hmax || helling(x, z) > maxHelling || !isVrij(x, z)) continue;
+    if (ver.some(v => Math.hypot(x - v.x, z - v.z) < v.r)) continue;
+    return new THREE.Vector3(x, h, z);
+  }
+  return null;
+}
+// gloed-sprite voor vindbare voorwerpen
+const gloedTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,245,200,1)'); gr.addColorStop(0.25, 'rgba(255,220,130,.6)'); gr.addColorStop(1, 'rgba(255,200,80,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+function gloed(schaal = 1.4) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: gloedTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); s.scale.setScalar(schaal); return s; }
+
+// ---------- belangrijke plekken ----------
+// vuurtoren op de top van de heuvel
+let vt = { x: VT_HEUVEL.x, z: VT_HEUVEL.z, h: -99 };
+for (let dx = -25; dx <= 25; dx += 1) for (let dz = -25; dz <= 25; dz += 1) { const x = VT_HEUVEL.x + dx, z = VT_HEUVEL.z + dz, h = hoogte(x, z); if (h > vt.h) vt = { x, z, h }; }
+vrijeZones.push({ x: vt.x, z: vt.z, r: 22 });
+// strand met het wrak, aan de kant van het eilandje
+const strandHoek = Math.atan2(EILANDJE.z, EILANDJE.x * 1.0);
+let wrakPos, spelerStart, bootWater;
+{
+  const dx = Math.cos(strandHoek), dz = Math.sin(strandHoek);
+  let r = 220; while (r > 0 && hoogte(dx * r, dz * r) < -0.6) r -= 0.5;
+  wrakPos = new THREE.Vector3(dx * (r - 1.5), 0, dz * (r - 1.5));
+  let rs = r; while (rs > 0 && hoogte(dx * rs, dz * rs) < 1.4) rs -= 0.5;
+  spelerStart = new THREE.Vector3(dx * (rs - 2) - dz * 4, 0, dz * (rs - 2) + dx * 4);
+  let rw = r; while (hoogte(dx * rw, dz * rw) > -1.6 && rw < 300) rw += 0.5;
+  bootWater = new THREE.Vector3(dx * (rw + 3), 0, dz * (rw + 3));
+  vrijeZones.push({ x: wrakPos.x, z: wrakPos.z, r: 14 });
+}
+// ruïne op een heuvel
+const ruine = zoekPlek(7, 15, { maxHelling: 0.35, ver: [{ x: vt.x, z: vt.z, r: 60 }, { x: wrakPos.x, z: wrakPos.z, r: 50 }] }) || new THREE.Vector3(-50, hoogte(-50, 20), 20);
+vrijeZones.push({ x: ruine.x, z: ruine.z, r: 10 });
+// schatplek op het eilandje
+let schatPos = { x: EILANDJE.x, z: EILANDJE.z, h: -99 };
+for (let a = 0; a < 6.28; a += 0.4) for (let r = 0; r < 12; r += 2) { const x = EILANDJE.x + Math.cos(a) * r, z = EILANDJE.z + Math.sin(a) * r, h = hoogte(x, z); if (h > schatPos.h && helling(x, z) < 0.5) schatPos = { x, z, h }; }
+vrijeZones.push({ x: schatPos.x, z: schatPos.z, r: 5 });
+
+// ---------- vuurtoren, huisje, kampvuur ----------
+const vuurtoren = new THREE.Group();
+{
+  const basisY = hoogte(vt.x, vt.z) - 0.5;
+  vuurtoren.position.set(vt.x, basisY, vt.z);
+  const lagen = 6, hoogteT = 15;
+  for (let i = 0; i < lagen; i++) {
+    const r0 = 2.6 - i * 0.22, r1 = 2.6 - (i + 1) * 0.22;
+    vuurtoren.add(mesh(new THREE.CylinderGeometry(r1, r0, hoogteT / lagen, 20), M(i % 2 ? 0xc8352e : 0xf4f1ea), 0, (i + 0.5) * hoogteT / lagen, 0));
+  }
+  vuurtoren.add(mesh(new THREE.CylinderGeometry(2.0, 2.0, 0.3, 20), M(0x2f3a40), 0, hoogteT + 0.15, 0));
+  vuurtoren.add(mesh(new THREE.CylinderGeometry(1.25, 1.25, 1.8, 12), M(0xfff1b0, { emissive: 0xffd870, emissiveIntensity: 0.2, transparent: true, opacity: 0.85 }), 0, hoogteT + 1.2, 0));
+  vuurtoren.add(mesh(new THREE.ConeGeometry(1.6, 1.6, 12), M(0xc8352e), 0, hoogteT + 2.9, 0));
+  vuurtoren.add(mesh(new THREE.BoxGeometry(1.1, 2, 0.3), M(0x4a3020), 0, 1, 2.55));
+  for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2; vuurtoren.add(mesh(new THREE.BoxGeometry(0.06, 0.7, 0.06), M(0x2f3a40), Math.cos(a) * 1.9, hoogteT + 0.65, Math.sin(a) * 1.9)); }
+  scene.add(vuurtoren);
+  camObstakels.push(...vuurtoren.children);
+  botsers.push({ x: vt.x, z: vt.z, r: 2.9 });
+}
+const lamp = new THREE.Group(); lamp.position.set(vt.x, vuurtoren.position.y + 16.2, vt.z); scene.add(lamp);
+const bundelMat = new THREE.MeshBasicMaterial({ color: 0xfff0b0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+for (const k of [1, -1]) { const g = new THREE.CylinderGeometry(0.4, 9, 110, 20, 1, true); g.translate(0, 55, 0); g.rotateZ(-Math.PI / 2 * k); const b = new THREE.Mesh(g, bundelMat); lamp.add(b); }
+const lampLicht = new THREE.PointLight(0xffe2a0, 0, 80, 1.2); lamp.add(lampLicht);
+
+const huisPos = new THREE.Vector3(vt.x - 11, 0, vt.z + 8); huisPos.y = Math.min(hoogte(huisPos.x - 2, huisPos.z - 2), hoogte(huisPos.x + 2, huisPos.z + 2), hoogte(huisPos.x, huisPos.z)) - 0.2;
+{
+  const g = new THREE.Group(); g.position.copy(huisPos); g.rotation.y = 0.5;
+  g.add(mesh(new THREE.BoxGeometry(5, 3, 4), M(0xd8c7a3), 0, 1.5, 0));
+  const dg = new THREE.CylinderGeometry(3.2, 3.2, 5.8, 3, 1); dg.rotateX(-Math.PI / 2); dg.rotateY(Math.PI / 2); const dak = mesh(dg, M(0x7a3b2a, { flatShading: true })); dak.scale.set(1, 0.6, 0.78); dak.position.y = 3 + 0.96; g.add(dak);
+  g.add(mesh(new THREE.BoxGeometry(1, 1.9, 0.1), M(0x5a3a22), 0.8, 0.95, 2.02));
+  g.add(mesh(new THREE.BoxGeometry(0.9, 0.8, 0.1), M(0x9fd3e6, { emissive: 0xffc860, emissiveIntensity: 0 }), -1.3, 1.8, 2.02));
+  g.add(mesh(new THREE.BoxGeometry(0.5, 1.5, 0.5), M(0x777777), 1.6, 5, -0.8));
+  scene.add(g); g.userData.raam = g.children[3]; camObstakels.push(...g.children);
+  botsers.push({ x: huisPos.x, z: huisPos.z, r: 3.3 });
+  vrijeZones.push({ x: huisPos.x, z: huisPos.z, r: 8 });
+  var huis = g;
+}
+const vuurPos = new THREE.Vector3(vt.x - 6, 0, vt.z + 13); vuurPos.y = hoogte(vuurPos.x, vuurPos.z);
+const vlammen = [];
+{
+  const g = new THREE.Group(); g.position.copy(vuurPos);
+  for (let i = 0; i < 4; i++) { const l = mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.3, 6), M(0x5b3a1e)); l.rotation.z = Math.PI / 2; l.rotation.y = i * Math.PI / 4; l.position.y = 0.15; g.add(l); }
+  for (let i = 0; i < 8; i++) { const a = i / 8 * 6.28; g.add(mesh(new THREE.DodecahedronGeometry(0.22, 0), M(0x888888), Math.cos(a) * 0.8, 0.1, Math.sin(a) * 0.8)); }
+  for (const [s, k] of [[0.45, 0xff6a1a], [0.3, 0xffc23a]]) { const v = new THREE.Mesh(new THREE.ConeGeometry(s, s * 3, 7), new THREE.MeshBasicMaterial({ color: k, transparent: true, opacity: 0.9 })); v.position.y = s * 1.5 + 0.1; g.add(v); vlammen.push(v); }
+  const pl = new THREE.PointLight(0xff8a3a, 14, 22, 1.4); pl.position.y = 1.2; g.add(pl); g.userData.licht = pl;
+  scene.add(g); var kampvuur = g;
+  botsers.push({ x: vuurPos.x, z: vuurPos.z, r: 1 });
+  for (const [ox, oz, ry] of [[1.8, 0.6, 0.3], [-1.6, 1.2, -0.6]]) { const b = mesh(new THREE.CylinderGeometry(0.3, 0.3, 1.8, 8), M(0x6b4423)); b.rotation.z = Math.PI / 2; b.rotation.y = ry; b.position.set(vuurPos.x + ox, hoogte(vuurPos.x + ox, vuurPos.z + oz) + 0.25, vuurPos.z + oz); scene.add(b); }
+}
+vrijeZones.push({ x: vuurPos.x, z: vuurPos.z, r: 5 });
+// pad van stenen tussen huisje en vuurtoren
+for (let i = 0; i < 12; i++) { const t = i / 11, x = lerp(huisPos.x, vt.x, t) + Math.sin(i) * 0.6, z = lerp(huisPos.z, vt.z, t) + 2 * Math.sin(t * 3.14); const s = mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.12, 7), M(0xa49e8e), x, hoogte(x, z) + 0.02, z, false); scene.add(s); }
+
+// ruïne
+{
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * Math.PI * 2, x = ruine.x + Math.cos(a) * 6, z = ruine.z + Math.sin(a) * 6, y = hoogte(x, z);
+    if (i === 3 || i === 6) { const p = mesh(new THREE.BoxGeometry(0.9, 0.9, 4), M(0xb9b0a0)); p.position.set(x, y + 0.3, z); p.rotation.y = a; p.rotation.x = 0.1; scene.add(p); continue; }
+    const h = 2 + R() * 3; const p = mesh(new THREE.BoxGeometry(0.9, h, 0.9), M(0xc2b9a7)); p.position.set(x, y + h / 2 - 0.2, z); p.rotation.y = a; scene.add(p);
+    if (i % 2 === 0) { const kap = mesh(new THREE.BoxGeometry(1.3, 0.35, 1.3), M(0xb0a796)); kap.position.set(x, y + h - 0.05, z); scene.add(kap); }
+    botsers.push({ x, z, r: 0.8 });
+  }
+  const vloer = mesh(new THREE.CylinderGeometry(7, 7.3, 0.4, 16), M(0xa8a090), ruine.x, ruine.y - 0.05, ruine.z, false); scene.add(vloer);
+}
+
+// ---------- bomen, stenen, gras ----------
+function palmGeo() {
+  const delen = [];
+  const stam = new THREE.CylinderGeometry(0.16, 0.28, 5.2, 6, 5);
+  const p = stam.attributes.position; for (let i = 0; i < p.count; i++) { const y = p.getY(i) + 2.6; p.setX(i, p.getX(i) + (y / 5.2) ** 2 * 0.9); }
+  stam.translate(0, 2.6, 0); delen.push(kleur(stam, 0x8a6a45));
+  for (let i = 0; i < 7; i++) {
+    const b = new THREE.BoxGeometry(0.7, 0.05, 3.2, 1, 1, 3); const bp = b.attributes.position;
+    for (let j = 0; j < bp.count; j++) { const z = bp.getZ(j) + 1.6; bp.setY(j, bp.getY(j) - (z / 3.2) ** 2 * 1.1); bp.setX(j, bp.getX(j) * (1 - z / 4)); }
+    b.translate(0, 0, 1.6); b.rotateX(-0.25); b.rotateY(i / 7 * Math.PI * 2 + 0.3); b.translate(0.9, 5.2, 0);
+    delen.push(kleur(b, i % 2 ? 0x3f8f3a : 0x4fa340));
+  }
+  for (let i = 0; i < 3; i++) { const k = new THREE.SphereGeometry(0.2, 6, 4); k.translate(0.9 + Math.cos(i * 2) * 0.25, 4.95, Math.sin(i * 2) * 0.25); delen.push(kleur(k, 0x5b4022)); }
+  return mergeGeometries(delen);
+}
+function loofboomGeo() {
+  const stam = new THREE.CylinderGeometry(0.25, 0.4, 3.5, 6); stam.translate(0, 1.75, 0);
+  const k1 = new THREE.IcosahedronGeometry(2.1, 0); k1.translate(0, 4.3, 0);
+  const k2 = new THREE.IcosahedronGeometry(1.5, 0); k2.translate(0.9, 5.4, 0.4);
+  const k3 = new THREE.IcosahedronGeometry(1.4, 0); k3.translate(-0.9, 5.0, -0.5);
+  return mergeGeometries([kleur(stam, 0x6e4c2c), kleur(k1, 0x5c9a3c), kleur(k2, 0x6aab45), kleur(k3, 0x4f8c36)]);
+}
+function denGeo() {
+  const stam = new THREE.CylinderGeometry(0.2, 0.32, 2, 6); stam.translate(0, 1, 0);
+  const d = [kleur(stam, 0x5e4026)];
+  [[2.3, 2.6, 2.2], [1.8, 2.3, 3.6], [1.2, 2, 4.9]].forEach(([r, h, y]) => { const c = new THREE.ConeGeometry(r, h, 7); c.translate(0, y, 0); d.push(kleur(c, 0x2f6b3a)); });
+  return mergeGeometries(d);
+}
+const boomMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
+function plantBomen(geo, n, kies) {
+  const plekken = [];
+  for (let i = 0; i < n * 8 && plekken.length < n; i++) { const p = kies(); if (p) plekken.push(p); }
+  const im = new THREE.InstancedMesh(geo, boomMat, plekken.length);
+  im.castShadow = true; im.receiveShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), c = new THREE.Color(), e = new THREE.Euler();
+  plekken.forEach((p, i) => {
+    const sc = 0.75 + R() * 0.6;
+    e.set((R() - 0.5) * 0.12, R() * 6.28, (R() - 0.5) * 0.12); q.setFromEuler(e); s.setScalar(sc);
+    m.compose(new THREE.Vector3(p.x, p.y - 0.15, p.z), q, s); im.setMatrixAt(i, m);
+    c.setHSL(0, 0, 0.85 + R() * 0.3); im.setColorAt(i, c);
+    botsers.push({ x: p.x, z: p.z, r: 0.5 * sc + 0.2 });
+    vrijeZones.push({ x: p.x, z: p.z, r: 1.2 });
+  });
+  scene.add(im); camObstakels.push(im);
+}
+plantBomen(palmGeo(), 70, () => zoekPlek(1.3, 4.5, { maxHelling: 0.5 }));
+plantBomen(palmGeo(), 7, () => zoekPlek(0.9, 3.5, { gebied: 'eilandje', maxHelling: 0.6 }));
+plantBomen(loofboomGeo(), 110, () => zoekPlek(4.5, 17, { maxHelling: 0.7 }));
+plantBomen(denGeo(), 70, () => zoekPlek(12, 40, { maxHelling: 0.8 }));
+{ // stenen
+  const geo = new THREE.DodecahedronGeometry(1, 0), mat = new THREE.MeshStandardMaterial({ color: 0x9a948a, flatShading: true, roughness: 1 });
+  const n = 90, im = new THREE.InstancedMesh(geo, mat, n); im.castShadow = im.receiveShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(); let k = 0;
+  for (let i = 0; i < n; i++) {
+    const p = zoekPlek(-0.5, 30, { maxHelling: 1.5, gebied: i < 8 ? 'eilandje' : 'land' }); if (!p) continue;
+    const sc = 0.3 + R() ** 2 * 1.6;
+    e.set(R() * 3, R() * 3, R() * 3); q.setFromEuler(e);
+    m.compose(new THREE.Vector3(p.x, p.y + sc * 0.2, p.z), q, new THREE.Vector3(sc * (1 + R() * 0.5), sc * 0.7, sc)); im.setMatrixAt(k++, m);
+    if (sc > 0.7) botsers.push({ x: p.x, z: p.z, r: sc * 0.9 });
+  }
+  im.count = k; scene.add(im);
+}
+{ // grasplukjes en bloemen
+  const gm = new THREE.InstancedMesh(new THREE.ConeGeometry(0.1, 0.7, 3), new THREE.MeshStandardMaterial({ color: 0x5f9c3c, roughness: 1 }), 2600);
+  const bm = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.13, 0), new THREE.MeshStandardMaterial({ roughness: 0.7 }), 500);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), c = new THREE.Color(); let gi = 0, bi = 0;
+  const bloemKl = [0xffffff, 0xffd84a, 0xe9579b, 0x9b7ff0, 0xff7a3d];
+  for (let i = 0; i < 30000 && (gi < 2600 || bi < 500); i++) {
+    const x = -140 + R() * 280, z = -115 + R() * 230, h = hoogte(x, z);
+    if (h < 2.6 || h > 22 || helling(x, z) > 0.8) continue;
+    if (gi < 2600 && R() < 0.85) { e.set((R() - 0.5) * 0.5, R() * 3, (R() - 0.5) * 0.5); q.setFromEuler(e); m.compose(new THREE.Vector3(x, h + 0.25, z), q, new THREE.Vector3(1, 0.6 + R() * 0.8, 1)); gm.setMatrixAt(gi, m); c.setHSL(0.25 + R() * 0.06, 0.5, 0.32 + R() * 0.12); gm.setColorAt(gi++, c); }
+    else if (bi < 500) { m.makeTranslation(x, h + 0.22, z); bm.setMatrixAt(bi, m); bm.setColorAt(bi++, c.set(bloemKl[(R() * bloemKl.length) | 0])); }
+  }
+  gm.count = gi; bm.count = bi; gm.receiveShadow = true; scene.add(gm, bm);
+}
+
+// ---------- poppetjes ----------
+function maakPoppetje(k) {
+  const g = new THREE.Group(), u = {};
+  u.lijf = mesh(new THREE.BoxGeometry(0.72, 0.8, 0.42), M(k.shirt), 0, 1.17, 0); g.add(u.lijf);
+  if (k.streep) for (const y of [0.95, 1.2, 1.45]) g.add(mesh(new THREE.BoxGeometry(0.73, 0.07, 0.43), M(k.streep), 0, y, 0));
+  u.hoofd = new THREE.Group(); u.hoofd.position.y = 1.82; g.add(u.hoofd);
+  u.hoofd.add(mesh(new THREE.SphereGeometry(0.29, 18, 14), M(k.huid)));
+  for (const s of [-1, 1]) u.hoofd.add(mesh(new THREE.SphereGeometry(0.045, 8, 6), M(0x1a1a1a), s * 0.1, 0.04, 0.26, false));
+  u.hoofd.add(mesh(new THREE.SphereGeometry(0.06, 8, 6), M(k.huid), 0, -0.03, 0.29, false));
+  if (k.baard) { u.hoofd.add(mesh(new THREE.SphereGeometry(0.26, 12, 8, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55), M(k.baard), 0, -0.02, 0.05)); }
+  if (k.hoed === 'zuidwester') { u.hoofd.add(mesh(new THREE.SphereGeometry(0.32, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), M(k.hoedKl), 0, 0.06, 0)); const rand = mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.05, 18), M(k.hoedKl), 0, 0.06, -0.06); rand.rotation.x = -0.15; u.hoofd.add(rand); }
+  else if (k.hoed === 'pet') { u.hoofd.add(mesh(new THREE.CylinderGeometry(0.31, 0.31, 0.2, 16), M(k.hoedKl), 0, 0.2, 0)); u.hoofd.add(mesh(new THREE.BoxGeometry(0.4, 0.04, 0.25), M(0x111111), 0, 0.12, 0.3)); }
+  const lid = (x, y, l, w, kl) => { const piv = new THREE.Group(); piv.position.set(x, y, 0); piv.add(mesh(new THREE.BoxGeometry(w, l, w), M(kl), 0, -l / 2, 0)); g.add(piv); return piv; };
+  u.armL = lid(0.47, 1.52, 0.68, 0.2, k.shirt); u.armR = lid(-0.47, 1.52, 0.68, 0.2, k.shirt);
+  for (const a of [u.armL, u.armR]) a.add(mesh(new THREE.SphereGeometry(0.11, 8, 6), M(k.huid), 0, -0.72, 0));
+  u.beenL = lid(0.18, 0.78, 0.74, 0.25, k.broek); u.beenR = lid(-0.18, 0.78, 0.74, 0.25, k.broek);
+  for (const b of [u.beenL, u.beenR]) b.add(mesh(new THREE.BoxGeometry(0.27, 0.14, 0.38), M(k.schoen || 0x3a2a1a), 0, -0.72, 0.06));
+  g.userData = u;
+  return g;
+}
+function animeer(p, fase, mate, stand = 'lopen') {
+  const u = p.userData;
+  if (stand === 'zitten') { u.beenL.rotation.x = u.beenR.rotation.x = -1.4; u.armL.rotation.x = u.armR.rotation.x = -0.6; u.armL.rotation.z = u.armR.rotation.z = 0; u.lijf.position.y = 1.17; return; }
+  if (stand === 'zwemmen') { const s = Math.sin(fase); u.armL.rotation.x = -2.6 + s * 0.9; u.armR.rotation.x = -2.6 - s * 0.9; u.beenL.rotation.x = s * 0.5; u.beenR.rotation.x = -s * 0.5; u.armL.rotation.z = u.armR.rotation.z = 0; return; }
+  if (stand === 'graven') { const s = Math.sin(fase * 1.5); u.armL.rotation.x = u.armR.rotation.x = -1.2 + s * 0.7; u.beenL.rotation.x = u.beenR.rotation.x = 0; return; }
+  if (stand === 'lucht') { u.armL.rotation.x = u.armR.rotation.x = -0.4; u.armL.rotation.z = -0.5; u.armR.rotation.z = 0.5; u.beenL.rotation.x = -0.5; u.beenR.rotation.x = 0.2; return; }
+  const s = Math.sin(fase) * mate;
+  u.beenL.rotation.x = s * 0.8; u.beenR.rotation.x = -s * 0.8;
+  u.armL.rotation.x = -s * 0.7; u.armR.rotation.x = s * 0.7;
+  u.armL.rotation.z = lerp(-0.06, 0, mate); u.armR.rotation.z = lerp(0.06, 0, mate);
+  u.lijf.position.y = 1.17 + Math.abs(Math.cos(fase)) * 0.06 * mate;
+}
+const speler = maakPoppetje({ shirt: 0x2f6fb5, streep: 0xf2f2f2, broek: 0x3c4a5e, huid: 0xf0c8a0, hoed: 'zuidwester', hoedKl: 0xf2c230 });
+scene.add(speler);
+const joost = maakPoppetje({ shirt: 0x24384f, broek: 0x3d3a34, huid: 0xe6b894, baard: 0xeeeeee, hoed: 'pet', hoedKl: 0x1b2533 });
+const joostPos = new THREE.Vector3(vuurPos.x + 2.2, 0, vuurPos.z - 1.6); joostPos.y = hoogte(joostPos.x, joostPos.z);
+joost.position.copy(joostPos); scene.add(joost);
+botsers.push({ x: joostPos.x, z: joostPos.z, r: 0.6 });
+const vraagteken = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.font = 'bold 110px system-ui'; g.textAlign = 'center'; g.fillStyle = '#ffd27a'; g.strokeStyle = '#3a2600'; g.lineWidth = 8; g.strokeText('!', 64, 105); g.fillText('!', 64, 105); const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })); s.scale.setScalar(0.9); s.position.y = 2.75; return s; })();
+joost.add(vraagteken);
+
+// ---------- boot ----------
+function maakBoot() {
+  const g = new THREE.Group(), u = {};
+  const romp = new THREE.BoxGeometry(2.4, 1.1, 6.2, 4, 2, 10);
+  const pinch = geo => { const p = geo.attributes.position; for (let i = 0; i < p.count; i++) { const z = p.getZ(i), y = p.getY(i); let f = 1; if (z > 0.6) f = 1 - ((z - 0.6) / 2.5) ** 1.6 * 0.92; if (z < -2.4) f *= 0.9; if (y < 0) f *= 0.72; p.setX(i, p.getX(i) * f); if (y < 0 && Math.abs(z) < 2.6) p.setY(i, y - 0.15 * (1 - Math.abs(z) / 2.6)); } geo.computeVertexNormals(); return geo; };
+  u.romp = mesh(pinch(romp), M(0xf4f1ea), 0, 0.45, 0); g.add(u.romp);
+  g.add(mesh(pinch(new THREE.BoxGeometry(2.46, 0.16, 6.26, 4, 1, 10)), M(0x1f5f99), 0, 0.72, 0));
+  g.add(mesh(pinch(new THREE.BoxGeometry(2.1, 0.08, 5.8, 4, 1, 10)), M(0xb98a55), 0, 0.98, 0));
+  g.add(mesh(new THREE.BoxGeometry(1.4, 0.55, 1.5), M(0xe9e4d8), 0, 1.25, -1.2));
+  u.mast = new THREE.Group(); u.mast.position.set(0, 1, 0.7); g.add(u.mast);
+  u.mast.add(mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.5, 8), M(0xcfc8b8), 0, 3.25, 0));
+  u.giek = mesh(new THREE.CylinderGeometry(0.05, 0.05, 3, 6), M(0xcfc8b8), 0, 0.8, -1.5); u.giek.rotation.x = Math.PI / 2; u.mast.add(u.giek);
+  const vorm = new THREE.Shape(); vorm.moveTo(0, 0.85); vorm.lineTo(0, 6.2); vorm.quadraticCurveTo(-1.2, 3.2, -2.9, 0.85); vorm.lineTo(0, 0.85);
+  const zg = new THREE.ShapeGeometry(vorm, 8); zg.rotateY(-Math.PI / 2);
+  u.zeil = mesh(zg, M(0xfbf7ee, { side: THREE.DoubleSide, roughness: 0.95 })); u.mast.add(u.zeil);
+  g.add(mesh(new THREE.BoxGeometry(0.12, 0.9, 0.7), M(0x8a6a45), 0, 0.3, -3.25));
+  // gaten in de romp (wrak)
+  u.gaten = [];
+  for (const [x, y, z] of [[1.05, 0.5, 0.4], [-1.0, 0.45, -0.8], [0.95, 0.55, -1.9]]) { const gat = mesh(new THREE.CircleGeometry(0.32, 7), new THREE.MeshBasicMaterial({ color: 0x2a1b10 }), x * 1.02, y, z, false); gat.rotation.y = Math.sign(x) * Math.PI / 2; g.add(gat); u.gaten.push(gat); }
+  g.userData = u; return g;
+}
+const boot = maakBoot(); scene.add(boot);
+function zetBootStaat() {
+  const u = boot.userData;
+  if (S.boot) { u.zeil.visible = true; u.mast.rotation.set(0, 0, 0); u.mast.scale.y = 1; u.gaten.forEach(g => g.visible = false); }
+  else { u.zeil.visible = false; u.mast.rotation.set(0.15, 0, 0.9); u.mast.scale.y = 0.55; u.gaten.forEach(g => g.visible = true); }
+}
+
+// ---------- verzamelbare voorwerpen ----------
+const items = []; // {id, soort, obj, gloed, pos}
+function maakKist() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.BoxGeometry(1.2, 0.7, 0.8), M(0x7a4a24), 0, 0.35, 0));
+  for (const x of [-0.5, 0.5]) g.add(mesh(new THREE.BoxGeometry(0.08, 0.72, 0.82), M(0xd6a84a, { metalness: 0.6, roughness: 0.4 }), x, 0.35, 0));
+  const deksel = new THREE.Group(); deksel.position.set(0, 0.7, -0.4); g.add(deksel);
+  const dg = new THREE.CylinderGeometry(0.4, 0.4, 1.2, 12, 1, false, 0, Math.PI); dg.rotateZ(Math.PI / 2); dg.translate(0, 0, 0.4);
+  deksel.add(mesh(dg, M(0x8a5530)));
+  deksel.add(mesh(new THREE.BoxGeometry(0.16, 0.2, 0.06), M(0xd6a84a, { metalness: 0.6, roughness: 0.4 }), 0, 0, 0.82));
+  g.userData.deksel = deksel; return g;
+}
+const schelpGeo = (() => { const g = new THREE.ConeGeometry(0.22, 0.32, 9, 1); g.rotateX(Math.PI / 2); g.scale(1, 0.55, 1); return g; })();
+const schelpKl = [0xf7c6c7, 0xfbe3c4, 0xf2a5a0, 0xe8d8f5, 0xffffff];
+function voegItem(id, soort, pos, obj, glSchaal = 1.4) {
+  obj.position.copy(pos); scene.add(obj);
+  const gl = gloed(glSchaal); gl.position.copy(pos); gl.position.y += 0.5; scene.add(gl);
+  items.push({ id, soort, obj, gloed: gl, pos: pos.clone(), basisY: obj.position.y });
+}
+const plankPlekken = [];
+for (let i = 0; i < 3; i++) {
+  const p = zoekPlek(0.4, 2.2, { maxHelling: 0.4, ver: [{ x: wrakPos.x, z: wrakPos.z, r: 45 }, ...plankPlekken.map(q => ({ x: q.x, z: q.z, r: 70 }))] }) || zoekPlek(0.4, 2.5, { maxHelling: 0.6 });
+  plankPlekken.push(p);
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.BoxGeometry(2.2, 0.12, 0.42), M(0x9b7448), 0, 0.08, 0));
+  g.add(mesh(new THREE.BoxGeometry(1.7, 0.1, 0.36), M(0x8a6339), 0.2, 0.2, 0.18)); g.children[1].rotation.y = 0.35;
+  g.rotation.y = R() * 6.28;
+  voegItem('plank' + i, 'plank', new THREE.Vector3(p.x, hoogte(p.x, p.z) + 0.02, p.z), g, 2.2);
+}
+for (let i = 0; i < 20; i++) {
+  const p = i < 3 ? zoekPlek(0.2, 2, { gebied: 'eilandje', maxHelling: 0.8 }) : zoekPlek(0.2, 2.4, { maxHelling: 0.8 });
+  if (!p) continue;
+  const s = mesh(schelpGeo, M(schelpKl[i % schelpKl.length], { roughness: 0.4 }), 0, 0, 0); s.rotation.y = R() * 6.28;
+  voegItem('schelp' + i, 'schelp', new THREE.Vector3(p.x, hoogte(p.x, p.z) + 0.08, p.z), s, 1.1);
+}
+const touwKist = maakKist(); touwKist.rotation.y = R() * 6.28;
+voegItem('touwkist', 'kist', new THREE.Vector3(ruine.x, ruine.y + 0.15, ruine.z), touwKist, 2.4);
+// schatplek
+const kruis = new THREE.Group();
+for (const r of [0.785, -0.785]) { const b = mesh(new THREE.BoxGeometry(2, 0.05, 0.35), M(0xc8302a, { emissive: 0x5a0a08 }), 0, 0, 0, false); b.rotation.y = r; kruis.add(b); }
+kruis.position.set(schatPos.x, hoogte(schatPos.x, schatPos.z) + 0.06, schatPos.z); scene.add(kruis);
+const schatKist = maakKist(); schatKist.scale.setScalar(1.2); schatKist.visible = false; scene.add(schatKist);
+const goud = new THREE.Group(); for (let i = 0; i < 14; i++) goud.add(mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 10), M(0xffcc33, { metalness: 0.9, roughness: 0.25, emissive: 0x553300 }), (R() - 0.5) * 0.8, 0.55 + R() * 0.15, (R() - 0.5) * 0.45, false)); schatKist.add(goud); goud.visible = false;
+const schatLicht = new THREE.PointLight(0xffc040, 0, 14, 1.5); schatLicht.position.y = 1.4; schatKist.add(schatLicht);
+
+// meeuwen
+const meeuwen = [];
+{
+  const vleugel = new THREE.BoxGeometry(1.1, 0.04, 0.35); vleugel.translate(0.55, 0, 0);
+  for (let i = 0; i < 8; i++) {
+    const g = new THREE.Group();
+    g.add(mesh(new THREE.CapsuleGeometry(0.12, 0.5, 3, 6), M(0xf6f6f6), 0, 0, 0, false)); g.children[0].rotation.x = Math.PI / 2;
+    const l = mesh(vleugel, M(0xe8e8e8), 0.08, 0, 0, false), r = mesh(vleugel, M(0xe8e8e8), -0.08, 0, 0, false); r.scale.x = -1;
+    g.add(l, r); g.userData = { l, r, cx: (R() - 0.5) * 200, cz: (R() - 0.5) * 160, rad: 20 + R() * 40, h: 25 + R() * 20, v: (0.15 + R() * 0.15) * (R() < 0.5 ? 1 : -1), f: R() * 6 };
+    scene.add(g); meeuwen.push(g);
+  }
+}
+
+// ---------- spelstaat ----------
+const OPSLAG = 'zoutvoet-eiland-v1';
+const S = { fase: 0, gepakt: [], touw: false, kaart: false, zeil: false, boot: false, schat: false, tijd: 0.3, speeltijd: 0, pos: null, inBoot: false, bootPos: null, bootRicht: 0 };
+const telPlanken = () => S.gepakt.filter(i => i.startsWith('plank')).length;
+const telSchelpen = () => S.gepakt.filter(i => i.startsWith('schelp')).length;
+const totaalSchelpen = items.filter(i => i.soort === 'schelp').length;
+const alleOnderdelen = () => telPlanken() >= 3 && S.touw && S.zeil;
+function bewaar() {
+  S.pos = [speler.position.x, speler.position.y, speler.position.z]; S.bootPos = [boot.position.x, boot.position.z]; S.bootRicht = bootRicht;
+  try { localStorage.setItem(OPSLAG, JSON.stringify(S)); } catch { }
+}
+let bewaard = null; try { bewaard = JSON.parse(localStorage.getItem(OPSLAG) || 'null'); } catch { }
+
+// ---------- geluid ----------
+let ac = null, geluidAan = localStorage.getItem('zoutvoet-geluid') !== 'uit', golfGain = null, hoofdGain = null;
+function startGeluid() {
+  if (ac) return;
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    hoofdGain = ac.createGain(); hoofdGain.gain.value = geluidAan ? 1 : 0; hoofdGain.connect(ac.destination);
+    const len = ac.sampleRate * 4, buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0); let last = 0;
+    for (let i = 0; i < len; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; }
+    const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
+    golfGain = ac.createGain(); golfGain.gain.value = 0.15;
+    src.connect(lp).connect(golfGain).connect(hoofdGain); src.start();
+  } catch { ac = null; }
+}
+function piep(noten, type = 'sine', duur = 0.12, vol = 0.18) {
+  if (!ac) return; const t0 = ac.currentTime;
+  noten.forEach((f, i) => { const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.value = f; const t = t0 + i * duur * 0.8; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + duur * 2.2); o.connect(g).connect(hoofdGain); o.start(t); o.stop(t + duur * 2.4); });
+}
+const geluid = {
+  schelp: () => piep([880, 1320], 'sine', 0.08, 0.14),
+  pak: () => piep([523, 659, 784], 'triangle', 0.1, 0.18),
+  kist: () => piep([392, 494, 587, 784], 'triangle', 0.12, 0.2),
+  klaar: () => piep([523, 659, 784, 1047, 784, 1047], 'triangle', 0.14, 0.2),
+  spring: () => piep([300, 420], 'sine', 0.05, 0.06),
+  plons: () => piep([180, 120], 'sine', 0.1, 0.12),
+  hamer: () => piep([200, 200, 200], 'square', 0.07, 0.07),
+  schat: () => piep([523, 659, 784, 1047, 1319, 1568, 2093], 'triangle', 0.13, 0.22),
+};
+$('b-geluid').onclick = () => { geluidAan = !geluidAan; localStorage.setItem('zoutvoet-geluid', geluidAan ? 'aan' : 'uit'); $('b-geluid').textContent = geluidAan ? '🔊' : '🔇'; if (hoofdGain) hoofdGain.gain.value = geluidAan ? 1 : 0; };
+$('b-geluid').textContent = geluidAan ? '🔊' : '🔇';
+
+// ---------- interface ----------
+function melding(t) { const d = document.createElement('div'); d.className = 'melding paneel'; d.textContent = t; $('meldingen').appendChild(d); setTimeout(() => d.remove(), 3300); }
+let gesprekRij = [], gesprekKlaar = null;
+function praat(regels, klaar) { gesprekRij = regels.slice(); gesprekKlaar = klaar || null; volgendeRegel(); }
+function volgendeRegel() {
+  if (!gesprekRij.length) { $('gesprek').style.display = 'none'; const k = gesprekKlaar; gesprekKlaar = null; if (k) k(); return; }
+  const [wie, wat] = gesprekRij.shift();
+  $('gesprek').querySelector('.wie').textContent = wie; $('gesprek').querySelector('.wat').textContent = wat;
+  $('gesprek').style.display = 'block';
+}
+const inGesprek = () => $('gesprek').style.display === 'block';
+$('gesprek').addEventListener('pointerdown', e => { e.stopPropagation(); volgendeRegel(); });
+
+function werkUI() {
+  const pl = telPlanken(), sc = telSchelpen();
+  $('v-plank').classList.toggle('heb', pl > 0); $('v-plank').querySelector('span').textContent = `${pl}/3 planken`;
+  $('v-touw').classList.toggle('heb', S.touw); $('v-zeil').classList.toggle('heb', S.zeil); $('v-kaart').classList.toggle('heb', S.kaart);
+  $('v-schelp').classList.toggle('heb', sc > 0); $('v-schelp').querySelector('span').textContent = `${sc}/${totaalSchelpen}`;
+  let tekst, lijst = [];
+  if (S.fase === 0) tekst = 'Je bent gestrand. Op de heuvel staat een vuurtoren: misschien woont daar iemand die kan helpen.';
+  else if (!S.boot) {
+    tekst = alleOnderdelen() ? 'Je hebt alles! Ga terug naar je boot op het strand en repareer hem.' : 'Verzamel wat je nodig hebt om je boot te repareren.';
+    lijst = [[`3 planken (strandgoed) — ${pl}/3`, pl >= 3], ['Touw uit de kist bij de ruïne', S.touw], [`Zeil van Joost: breng 8 schelpen — ${Math.min(sc, 8)}/8`, S.zeil], ['Repareer de boot', false]];
+  } else if (!S.schat) { tekst = 'Vaar met je boot naar het eilandje in het noordoosten en zoek het rode kruis van de schatkaart.'; lijst = [['Boot gerepareerd', true], ['Naar het eilandje varen', false], ['Graaf bij het kruis', false]]; }
+  else { tekst = `De schat is gevonden! Vrij spelen: verzamel alle schelpen (${sc}/${totaalSchelpen}).`; }
+  $('opdr-tekst').textContent = tekst;
+  $('opdr-lijst').innerHTML = lijst.map(([t, af]) => `<li class="${af ? 'af' : ''}">${t}</li>`).join('');
+  vraagteken.visible = S.fase === 0 || (!S.zeil && sc >= 8);
+  kruis.visible = S.kaart && !S.schat;
+}
+$('opdracht').addEventListener('pointerdown', () => $('opdracht').classList.toggle('open'));
+$('opdracht').style.pointerEvents = 'auto';
+
+// minikaart
+const kaartBasis = document.createElement('canvas'); kaartBasis.width = kaartBasis.height = 440;
+const K_MIN = { x: -170, z: -150 }, K_GROOT = 450;
+{
+  const g = kaartBasis.getContext('2d'), img = g.createImageData(440, 440);
+  for (let j = 0; j < 440; j++) for (let i = 0; i < 440; i++) {
+    const x = K_MIN.x + i / 440 * K_GROOT, z = K_MIN.z + j / 440 * K_GROOT, h = hoogte(x, z);
+    let c;
+    if (h < 0) { const d = klem(-h / 10, 0, 1); c = [lerp(80, 25, d), lerp(170, 90, d), lerp(200, 150, d)]; }
+    else if (h < 1.8) c = [232, 214, 160];
+    else if (h > 24) c = [150, 145, 135];
+    else { const t = h / 24; c = [lerp(110, 60, t), lerp(175, 120, t), lerp(80, 60, t)]; }
+    const k = (j * 440 + i) * 4; img.data[k] = c[0]; img.data[k + 1] = c[1]; img.data[k + 2] = c[2]; img.data[k + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+}
+const kaartCtx = $('kaartje').getContext('2d');
+const naarKaart = (x, z) => [(x - K_MIN.x) / K_GROOT * 440, (z - K_MIN.z) / K_GROOT * 440];
+function tekenKaart() {
+  const g = kaartCtx, groot = $('kaartje').classList.contains('groot');
+  g.save(); g.clearRect(0, 0, 440, 440);
+  const [px, pz] = naarKaart(speler.position.x, speler.position.z);
+  const zoom = groot ? 1 : 2.2;
+  g.translate(220, 220); g.scale(zoom, zoom); g.translate(groot ? -220 : -px, groot ? -220 : -pz);
+  g.fillStyle = '#195a96'; g.fillRect(-600, -600, 1640, 1640);
+  g.drawImage(kaartBasis, 0, 0);
+  const stip = (x, z, kl, r = 5, tekst) => { const [a, b] = naarKaart(x, z); g.beginPath(); g.arc(a, b, r / zoom * 1.6, 0, 6.29); g.fillStyle = kl; g.fill(); g.lineWidth = 1.5 / zoom * 1.6; g.strokeStyle = '#0008'; g.stroke(); if (tekst && groot) { g.font = `600 ${13}px system-ui`; g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 3; g.strokeText(tekst, a + 9, b + 4); g.fillText(tekst, a + 9, b + 4); } };
+  stip(vt.x, vt.z, '#ff5a4a', 5, 'Vuurtoren');
+  if (S.fase > 0 && !S.touw) stip(ruine.x, ruine.z, '#ffd27a', 5, 'Ruïne (touw)');
+  if (S.kaart && !S.schat) { const [a, b] = naarKaart(schatPos.x, schatPos.z), r = 7 / zoom * 1.6; g.strokeStyle = '#e02020'; g.lineWidth = 3 / zoom * 1.6; g.beginPath(); g.moveTo(a - r, b - r); g.lineTo(a + r, b + r); g.moveTo(a + r, b - r); g.lineTo(a - r, b + r); g.stroke(); }
+  stip(boot.position.x, boot.position.z, '#ffffff', 4, S.boot ? 'Boot' : 'Wrak');
+  // speler
+  const [a, b] = naarKaart(speler.position.x, speler.position.z), rr = 1 / zoom * 1.6;
+  g.translate(a, b); g.rotate(-kijkRicht() + Math.PI);
+  g.beginPath(); g.moveTo(0, -9 * rr); g.lineTo(6 * rr, 7 * rr); g.lineTo(0, 3 * rr); g.lineTo(-6 * rr, 7 * rr); g.closePath();
+  g.fillStyle = '#ffd27a'; g.fill(); g.strokeStyle = '#3a2600'; g.lineWidth = 1.5 * rr; g.stroke();
+  g.restore();
+}
+$('kaartje').addEventListener('pointerdown', e => { e.stopPropagation(); $('kaartje').classList.toggle('groot'); });
+
+// ---------- invoer ----------
+const toets = {};
+addEventListener('keydown', e => {
+  if (e.repeat && (e.code === 'KeyE' || e.code === 'Space')) { e.preventDefault(); return; }
+  toets[e.code] = true;
+  if (!spelBezig) return;
+  if (e.code === 'KeyE' || e.code === 'KeyF' || e.code === 'Enter') { e.preventDefault(); actie(); }
+  if (e.code === 'Space') { e.preventDefault(); if (inGesprek()) volgendeRegel(); else springVraag = true; }
+  if (e.code === 'KeyM') $('kaartje').classList.toggle('groot');
+  if (e.code === 'KeyH') toonHulp();
+});
+addEventListener('keyup', e => { toets[e.code] = false; });
+addEventListener('blur', () => { for (const k in toets) toets[k] = false; });
+let camYaw = 0, camPitch = 0.32, camAfstand = 9, camDoelAfstand = 9, springVraag = false;
+const stok = { id: null, x0: 0, y0: 0, x: 0, y: 0 }, sleep = { id: null, x: 0, y: 0 };
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => {
+  canvas.focus();
+  if (inGesprek()) { volgendeRegel(); return; }
+  if (mobiel && e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.45 && stok.id === null) {
+    Object.assign(stok, { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: 0, y: 0 });
+    const s = $('stok'); s.style.display = 'block'; s.style.left = (e.clientX - 60) + 'px'; s.style.top = (e.clientY - 60) + 'px'; $('knop-stok').style.transform = '';
+  } else if (sleep.id === null) { Object.assign(sleep, { id: e.pointerId, x: e.clientX, y: e.clientY }); }
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerId === stok.id) {
+    let dx = e.clientX - stok.x0, dy = e.clientY - stok.y0; const l = Math.hypot(dx, dy), max = 55;
+    if (l > max) { dx *= max / l; dy *= max / l; }
+    stok.x = dx / max; stok.y = dy / max; $('knop-stok').style.transform = `translate(${dx}px,${dy}px)`;
+  } else if (e.pointerId === sleep.id) {
+    const f = e.pointerType === 'mouse' ? 0.005 : 0.008;
+    camYaw -= (e.clientX - sleep.x) * f; camPitch = klem(camPitch + (e.clientY - sleep.y) * f, -0.25, 1.3);
+    sleep.x = e.clientX; sleep.y = e.clientY;
+  }
+});
+const losLaten = e => { if (e.pointerId === stok.id) { stok.id = null; stok.x = stok.y = 0; $('stok').style.display = 'none'; } if (e.pointerId === sleep.id) sleep.id = null; };
+canvas.addEventListener('pointerup', losLaten); canvas.addEventListener('pointercancel', losLaten);
+canvas.addEventListener('wheel', e => { e.preventDefault(); camDoelAfstand = klem(camDoelAfstand * (1 + Math.sign(e.deltaY) * 0.12), 3.5, 26); }, { passive: false });
+$('t-actie').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (inGesprek()) volgendeRegel(); else actie(); });
+$('t-spring').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (inGesprek()) volgendeRegel(); else springVraag = true; });
+$('b-hulp').onclick = () => toonHulp();
+function toonHulp() { praat(mobiel ? [['Besturing', 'Sleep links op het scherm om te lopen (ver duwen = rennen) en rechts om de camera te draaien. Met ✋ pak je dingen op, praat je en ga je aan boord.'], ['Besturing', 'Tik op het kaartje rechtsboven voor de grote kaart. Je voortgang wordt automatisch bewaard.']] : [['Besturing', 'WASD of pijltjes: lopen · Shift: rennen · Spatie: springen · E: oppakken, praten, aan boord gaan.'], ['Besturing', 'Sleep met de muis om de camera te draaien, scroll om te zoomen. M: grote kaart. Je voortgang wordt automatisch bewaard.']]); }
+
+// ---------- speler & camera ----------
+let snelheid = new THREE.Vector3(), opGrond = true, loopFase = 0, kijkHoek = 0, inBoot = false, bootRicht = 0, bootSnelheid = 0, graven = 0, zwemt = false;
+const kijkRicht = () => inBoot ? bootRicht : kijkHoek;
+function zetSpelerOp(x, z) { speler.position.set(x, Math.max(hoogte(x, z), -0.9), z); snelheid.set(0, 0, 0); }
+
+function invoerVector() {
+  let x = 0, y = 0;
+  if (toets.KeyW || toets.ArrowUp || toets.KeyZ) y += 1;
+  if (toets.KeyS || toets.ArrowDown) y -= 1;
+  if (toets.KeyA || toets.ArrowLeft || toets.KeyQ) x -= 1;
+  if (toets.KeyD || toets.ArrowRight) x += 1;
+  let ren = toets.ShiftLeft || toets.ShiftRight;
+  if (stok.id !== null) { x = stok.x; y = -stok.y; ren = Math.hypot(x, y) > 0.92; }
+  const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; }
+  return { x, y, ren };
+}
+
+function botsing(p) {
+  for (const b of botsers) {
+    const dx = p.x - b.x, dz = p.z - b.z, d = Math.hypot(dx, dz), r = b.r + 0.35;
+    if (d < r && d > 0.0001) { p.x = b.x + dx / d * r; p.z = b.z + dz / d * r; }
+  }
+}
+
+function updateSpeler(dt, t) {
+  if (inBoot) return updateBoot(dt, t);
+  const inv = inGesprek() || graven > 0 ? { x: 0, y: 0, ren: false } : invoerVector();
+  const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw), rx = Math.cos(camYaw), rz = -Math.sin(camYaw);
+  let mx = fx * inv.y + rx * inv.x, mz = fz * inv.y + rz * inv.x;
+  const grond = hoogte(speler.position.x, speler.position.z);
+  zwemt = grond < -1.05;
+  const max = zwemt ? 3.2 : inv.ren ? 9 : 4.8, l = Math.hypot(mx, mz);
+  const doel = new THREE.Vector3(mx * max, 0, mz * max);
+  const acc = opGrond || zwemt ? 12 : 3;
+  snelheid.x = lerp(snelheid.x, doel.x, 1 - Math.exp(-acc * dt));
+  snelheid.z = lerp(snelheid.z, doel.z, 1 - Math.exp(-acc * dt));
+  if (l > 0.05) kijkHoek = hoekLerp(kijkHoek, Math.atan2(mx, mz), 1 - Math.exp(-12 * dt));
+  const nieuw = speler.position.clone().addScaledVector(snelheid, dt);
+  botsing(nieuw);
+  // te diep water: stroming duwt terug
+  if (hoogte(nieuw.x, nieuw.z) < -8.5) { nieuw.x = speler.position.x; nieuw.z = speler.position.z; snelheid.multiplyScalar(-0.3); if (!S.boot) melding('Te diep en de stroming is te sterk. Je hebt een boot nodig!'); else melding('Te diep om te zwemmen. Pak je boot!'); }
+  speler.position.x = nieuw.x; speler.position.z = nieuw.z;
+  const g2 = hoogte(speler.position.x, speler.position.z);
+  if (springVraag && opGrond && !zwemt) { snelheid.y = 7.5; opGrond = false; geluid.spring(); }
+  springVraag = false;
+  const wasZwem = zwemt; zwemt = g2 < -1.05;
+  if (zwemt) {
+    const opp = golf(speler.position.x, speler.position.z, t) - 1.35;
+    speler.position.y = lerp(speler.position.y, opp, 1 - Math.exp(-8 * dt)); snelheid.y = 0; opGrond = false;
+    if (!wasZwem) geluid.plons();
+  } else {
+    snelheid.y -= 22 * dt; speler.position.y += snelheid.y * dt;
+    if (speler.position.y <= g2) { speler.position.y = g2; snelheid.y = 0; opGrond = true; }
+    else if (opGrond && speler.position.y - g2 < 0.6 && snelheid.y <= 0) { speler.position.y = g2; } // trap af lopen
+    else opGrond = false;
+  }
+  speler.rotation.set(0, kijkHoek, 0);
+  const hor = Math.hypot(snelheid.x, snelheid.z);
+  loopFase += dt * (zwemt ? 4 : 2.2 + hor * 1.35);
+  if (graven > 0) animeer(speler, t * 8, 1, 'graven');
+  else if (zwemt) { animeer(speler, loopFase, 1, 'zwemmen'); speler.rotation.x = hor > 0.5 ? 0.9 : 0.2; }
+  else if (!opGrond) animeer(speler, loopFase, 1, 'lucht');
+  else animeer(speler, loopFase, klem(hor / 4.8, 0, 1));
+}
+
+function landInBuurt(p, maxR = 7) {
+  let best = null;
+  for (let r = 2.5; r <= maxR; r += 1) for (let a = 0; a < 6.28; a += 0.39) { const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r, h = hoogte(x, z); if (h > 0.25 && h < 5 && helling(x, z) < 0.8) { if (!best || r < best.r) best = { x, z, r }; } if (best) return best; }
+  return best;
+}
+function updateBoot(dt, t) {
+  const inv = inGesprek() ? { x: 0, y: 0 } : invoerVector();
+  bootSnelheid = lerp(bootSnelheid, inv.y * (inv.y > 0 ? 15 : 4), 1 - Math.exp(-1.2 * dt));
+  bootRicht -= inv.x * dt * (0.5 + Math.min(Math.abs(bootSnelheid), 8) * 0.12) * Math.sign(bootSnelheid || 1);
+  const nx = boot.position.x + Math.sin(bootRicht) * bootSnelheid * dt, nz = boot.position.z + Math.cos(bootRicht) * bootSnelheid * dt;
+  const voor = { x: nx + Math.sin(bootRicht) * 3 * Math.sign(bootSnelheid || 1), z: nz + Math.cos(bootRicht) * 3 * Math.sign(bootSnelheid || 1) };
+  if (hoogte(voor.x, voor.z) < -0.9 && Math.hypot(nx - 60, nz - 40) < 650) { boot.position.x = nx; boot.position.z = nz; }
+  else { if (Math.abs(bootSnelheid) > 3) { geluid.plons(); } bootSnelheid *= -0.2; }
+  updateBootDrijven(t);
+  boot.rotation.z += -inv.x * Math.min(bootSnelheid, 10) * 0.012;
+  speler.position.copy(boot.position).add(new THREE.Vector3(Math.sin(bootRicht) * -1.6, 0.4, Math.cos(bootRicht) * -1.6));
+  speler.rotation.set(boot.rotation.x, bootRicht, boot.rotation.z); animeer(speler, 0, 0, 'zitten');
+  boot.userData.mast.rotation.y = Math.sin(t * 0.7) * 0.15 + inv.x * 0.3;
+  if (golfGain) golfGain.gain.value = 0.2 + Math.min(Math.abs(bootSnelheid), 15) * 0.015;
+}
+function updateBootDrijven(t) {
+  const x = boot.position.x, z = boot.position.z;
+  if (!S.boot) { boot.position.y = Math.max(hoogte(x, z), -0.6) - 0.15; boot.rotation.set(0.06, bootRicht, 0.32); return; }
+  const fx = Math.sin(bootRicht), fz = Math.cos(bootRicht);
+  const hv = golf(x + fx * 2.5, z + fz * 2.5, t), ha = golf(x - fx * 2.5, z - fz * 2.5, t), hl = golf(x + fz, z - fx, t), hr = golf(x - fz, z + fx, t);
+  boot.position.y = (hv + ha) / 2 - 0.35;
+  boot.rotation.set(Math.atan2(ha - hv, 5), bootRicht, Math.atan2(hl - hr, 2) * 0.8 + boot.rotation.z * 0);
+}
+
+const camDoel = new THREE.Vector3(), camPos = new THREE.Vector3(), camRichting = new THREE.Vector3(), camRay = new THREE.Raycaster();
+function updateCamera(dt) {
+  if (inBoot && Math.abs(bootSnelheid) > 1 && sleep.id === null) camYaw = hoekLerp(camYaw, bootRicht + Math.PI, 1 - Math.exp(-1.2 * dt));
+  camAfstand = lerp(camAfstand, inBoot ? Math.max(camDoelAfstand, 13) : camDoelAfstand, 1 - Math.exp(-5 * dt));
+  camDoel.lerp(new THREE.Vector3(speler.position.x, speler.position.y + (inBoot ? 2.2 : 1.6), speler.position.z), 1 - Math.exp(-14 * dt));
+  const cp = Math.cos(camPitch);
+  camPos.set(camDoel.x + Math.sin(camYaw) * cp * camAfstand, camDoel.y + Math.sin(camPitch) * camAfstand, camDoel.z + Math.cos(camYaw) * cp * camAfstand);
+  // bomen en gebouwen tussen camera en speler: camera naar voren
+  camRichting.subVectors(camPos, camDoel); const afst = camRichting.length(); camRichting.divideScalar(afst);
+  camRay.set(camDoel, camRichting); camRay.far = afst;
+  const raak = camRay.intersectObjects(camObstakels, false)[0];
+  if (raak) camPos.copy(camDoel).addScaledVector(camRichting, Math.max(raak.distance - 0.4, 1.5));
+  const minY = Math.max(hoogte(camPos.x, camPos.z) + 0.7, 0.6);
+  if (camPos.y < minY) camPos.y = minY;
+  camera.position.copy(camPos); camera.lookAt(camDoel);
+}
+
+// ---------- interactie ----------
+let huidigDoel = null;
+function zoekDoel() {
+  const p = speler.position;
+  const opties = [];
+  if (inBoot) { const land = landInBuurt(boot.position, 10); if (land) opties.push({ d: 0, tekst: 'Aan land gaan', doe: () => uitBoot(land) }); return opties[0] || null; }
+  for (const it of items) { if (S.gepakt.includes(it.id)) continue; const d = p.distanceTo(it.obj.position); const r = it.soort === 'kist' ? 2.6 : 2.2; if (d < r) opties.push({ d, tekst: it.soort === 'kist' ? 'Kist openen' : it.soort === 'plank' ? 'Plank oppakken' : 'Schelp oppakken', doe: () => pakOp(it) }); }
+  const dj = p.distanceTo(joost.position); if (dj < 3.4) opties.push({ d: dj, tekst: 'Praat met Joost', doe: praatMetJoost });
+  const db = Math.hypot(p.x - boot.position.x, p.z - boot.position.z);
+  if (db < 7.5) opties.push({ d: db, tekst: S.boot ? 'Aan boord gaan' : 'Boot repareren', doe: S.boot ? inDeBoot : repareer });
+  const ds = Math.hypot(p.x - schatPos.x, p.z - schatPos.z);
+  if (S.kaart && !S.schat && ds < 2.4) opties.push({ d: ds, tekst: 'Graven naar de schat', doe: graaf });
+  opties.sort((a, b) => a.d - b.d);
+  return opties[0] || null;
+}
+function actie() { if (inGesprek()) return volgendeRegel(); if (graven > 0) return; huidigDoel = zoekDoel(); if (huidigDoel) huidigDoel.doe(); }
+const vliegers = [];
+function pakOp(it) {
+  S.gepakt.push(it.id); it.gloed.visible = false;
+  if (it.soort === 'kist') {
+    geluid.kist(); vliegers.push({ obj: it.obj, deksel: true, t: 0 });
+    S.touw = true; S.kaart = true;
+    praat([['Kist', 'Je opent de oude kist… Er ligt een stevige rol scheepstouw in. Perfect voor je boot!'], ['Kist', 'Onder het touw ligt een vergeelde kaart met een rood kruis op een klein eilandje in het noordoosten. De schat van kapitein Zoutvoet?']], () => { werkUI(); bewaar(); });
+    melding('🪢 Touw en 🗺️ schatkaart gevonden');
+  } else {
+    vliegers.push({ obj: it.obj, t: 0 });
+    if (it.soort === 'plank') { geluid.pak(); melding(`🪵 Plank gevonden (${telPlanken()}/3)`); if (telPlanken() === 3) setTimeout(() => melding('Alle planken verzameld!'), 700); }
+    else { geluid.schelp(); const n = telSchelpen(); melding(`🐚 Schelp ${n}/${totaalSchelpen}`); if (n === 8 && !S.zeil && S.fase > 0) setTimeout(() => melding('8 schelpen! Breng ze naar Joost.'), 700); if (n === totaalSchelpen) setTimeout(() => { melding('Alle schelpen gevonden! 🎉'); geluid.klaar(); }, 800); }
+  }
+  werkUI(); bewaar();
+}
+function praatMetJoost() {
+  const sc = telSchelpen();
+  joost.userData.kijk = true;
+  if (S.fase === 0) {
+    praat([
+      ['Joost', 'Zo! Een schipbreukeling. Die storm van vannacht was niet mals, hè?'],
+      ['Joost', 'Ik ben Joost, ik pas hier al veertig jaar op de vuurtoren. Je boot ligt op het strand, zeg je? Dan heb je drie dingen nodig.'],
+      ['Joost', 'Planken om de gaten te dichten. Het tij spoelt vaak hout aan op de stranden rond het eiland. Drie moet genoeg zijn.'],
+      ['Joost', 'Touw ligt nog in een oude kist bij de ruïne op de heuvel. Ik heb hem op je kaart aangegeven.'],
+      ['Joost', 'En een zeil… daar heb ik er nog één van. Maar ik verzamel schelpen. Breng me er acht, dan is het zeil van jou.'],
+    ], () => { S.fase = 1; werkUI(); bewaar(); melding('Nieuwe opdracht: repareer je boot'); });
+    if (sc >= 8) gesprekRij.push(['Joost', 'Wacht eens… je hebt al genoeg schelpen bij je! Praat nog even met me.']);
+  } else if (!S.zeil && sc >= 8) {
+    praat([['Joost', `Kijk eens aan, ${sc} schelpen! Wat een prachtige.`], ['Joost', 'Een afspraak is een afspraak. Hier is mijn oude zeil. Gelapt, maar het houdt de wind nog prima vast.']], () => { S.zeil = true; geluid.pak(); melding('⛵ Zeil gekregen'); werkUI(); bewaar(); });
+  } else if (!S.zeil) praat([['Joost', `Nog ${8 - sc} schelpen, dan krijg je het zeil. Kijk goed langs de waterlijn, ze glinsteren in het zonlicht.`]]);
+  else if (!S.boot) praat([['Joost', alleOnderdelen() ? 'Je hebt alles! Snel naar je boot, voordat het tij keert.' : `Planken: ${telPlanken()} van 3. ${S.touw ? 'Touw heb je.' : 'Het touw ligt bij de ruïne.'} Zet hem op!`]]);
+  else if (!S.schat) praat([['Joost', 'Een schatkaart, zeg je? Dan moet het het eilandje in het noordoosten zijn. Kapitein Zoutvoet verstopte daar altijd van alles.'], ['Joost', 'Vaar rustig en blijf uit de branding: met W en S geef je gas, met A en D stuur je.']]);
+  else praat([['Joost', 'De schat van Zoutvoet! Dat ik dat nog mag meemaken. Kom gerust terug als het donker is: dan is mijn vuurtoren op zijn mooist.']]);
+}
+function repareer() {
+  if (!alleOnderdelen()) {
+    const mist = []; if (telPlanken() < 3) mist.push(`${3 - telPlanken()} plank${3 - telPlanken() > 1 ? 'en' : ''}`); if (!S.touw) mist.push('touw'); if (!S.zeil) mist.push('een zeil');
+    praat([['Je boot', S.fase === 0 ? 'Er zitten gaten in de romp en de mast is gebroken. Alleen ga je dit niet redden. Is er iemand op het eiland?' : `De romp lekt en de mast hangt scheef. Je hebt nog nodig: ${mist.join(', ')}.`]]);
+    return;
+  }
+  geluid.hamer(); setTimeout(geluid.hamer, 450); setTimeout(geluid.hamer, 900);
+  praat([['Je boot', 'Je timmert de planken over de gaten, zet de mast recht met het touw en hijst het zeil van Joost…'], ['Je boot', 'Klaar! Je boot is weer zeewaardig. Duw hem het water in en vaar naar het eilandje van de schatkaart.']], () => {
+    S.boot = true; boot.position.set(bootWater.x, 0, bootWater.z); zetBootStaat(); geluid.klaar(); werkUI(); bewaar();
+    melding('⛵ Boot gerepareerd!');
+  });
+}
+function inDeBoot() { inBoot = true; S.inBoot = true; bootSnelheid = 0; melding(mobiel ? 'Duw de stok vooruit om te varen' : 'W/S: gas · A/D: sturen · E: aan land'); bewaar(); }
+function uitBoot(land) { inBoot = false; S.inBoot = false; zetSpelerOp(land.x, land.z); speler.rotation.set(0, kijkHoek, 0); bootSnelheid = 0; if (golfGain) golfGain.gain.value = 0.15; bewaar(); }
+function graaf() {
+  graven = 2.2; geluid.hamer();
+  zandDeeltjes(2.2);
+  setTimeout(() => {
+    graven = 0; S.schat = true;
+    schatKist.position.set(schatPos.x, hoogte(schatPos.x, schatPos.z) - 1, schatPos.z); schatKist.rotation.y = kijkHoek + Math.PI; schatKist.visible = true;
+    vliegers.push({ obj: schatKist, schat: true, t: 0 });
+    geluid.schat(); werkUI(); bewaar();
+    setTimeout(() => {
+      const m = Math.floor(S.speeltijd / 60), s = Math.floor(S.speeltijd % 60);
+      $('score').textContent = `Speeltijd: ${m} min ${s} s · schelpen: ${telSchelpen()}/${totaalSchelpen}`;
+      $('gewonnen').style.display = 'flex';
+    }, 2600);
+  }, 2200);
+}
+$('b-verder').onclick = () => { $('gewonnen').style.display = 'none'; };
+
+// deeltjes
+const deeltjes = [];
+const deeltjeGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+function zandDeeltjes(duur) { const eind = klok.elapsedTime + duur; deeltjes.push({ bron: true, eind }); }
+function maakDeeltje(pos, kl, v) { const m = new THREE.Mesh(deeltjeGeo, M(kl)); m.position.copy(pos); scene.add(m); deeltjes.push({ m, v, leven: 1.2 }); }
+
+// ---------- dag & nacht ----------
+const kl = { dagBoven: new THREE.Color(0x3d8fd6), dagHor: new THREE.Color(0xbfe3f0), roodHor: new THREE.Color(0xf2a65e), roodBoven: new THREE.Color(0x4a6aa8), nachtBoven: new THREE.Color(0x050b1c), nachtHor: new THREE.Color(0x13233d) };
+const tmpC = new THREE.Color(), tmpC2 = new THREE.Color();
+let nacht = 0;
+function updateDag(dt) {
+  S.tijd = (S.tijd + dt / 480) % 1; // 8 minuten per dag
+  const a = (S.tijd - 0.25) * Math.PI * 2, hoog = Math.sin(a);
+  const zd = new THREE.Vector3(Math.cos(a) * 0.85, hoog, 0.45).normalize();
+  const dag = glad(-0.12, 0.25, hoog), rood = glad(0.45, 0.0, Math.abs(hoog)) * glad(-0.2, 0.05, hoog);
+  nacht = 1 - glad(-0.2, 0.08, hoog);
+  const boven = tmpC.copy(kl.nachtBoven).lerp(kl.dagBoven, dag).lerp(kl.roodBoven, rood * 0.5);
+  const hor = tmpC2.copy(kl.nachtHor).lerp(kl.dagHor, dag).lerp(kl.roodHor, rood * 0.8);
+  luchtUni.boven.value.copy(boven); luchtUni.horizon.value.copy(hor); luchtUni.zonDir.value.copy(zd);
+  luchtUni.zonKleur.value.setRGB(1, 0.85 - rood * 0.3, 0.6 - rood * 0.3).multiplyScalar(glad(-0.1, 0.05, hoog));
+  scene.fog.color.copy(hor);
+  const licht = hoog > -0.02 ? zd : zd.clone().negate();
+  zon.position.copy(speler.position).addScaledVector(licht, 150); zon.target.position.copy(speler.position);
+  if (hoog > -0.02) { zon.intensity = 2.8 * glad(-0.02, 0.2, hoog); zon.color.setRGB(1, 0.9 - rood * 0.35, 0.8 - rood * 0.45); }
+  else { zon.intensity = 0.55 * glad(0.0, 0.25, -hoog); zon.color.setRGB(0.6, 0.7, 1); }
+  hemi.intensity = 0.35 + dag * 0.85; hemi.color.setRGB(lerp(0.35, 0.82, dag), lerp(0.42, 0.9, dag), lerp(0.7, 1, dag));
+  renderer.toneMappingExposure = lerp(0.9, 1.0, dag);
+  sterMat.opacity = nacht * 0.9; sterren.rotation.y += dt * 0.005;
+  maan.position.copy(camera.position).addScaledVector(zd, -1300); maan.material.opacity = nacht;
+  lucht.position.copy(camera.position); sterren.position.copy(camera.position);
+  waterMat.color.setRGB(lerp(0.04, 0.12, dag), lerp(0.1, 0.52, dag), lerp(0.2, 0.68, dag));
+  bundelMat.opacity = nacht * 0.13; lampLicht.intensity = nacht * 60;
+  vuurtoren.children[7].material.emissiveIntensity = 0.2 + nacht * 3;
+  huis.userData.raam.material.emissiveIntensity = nacht * 2.5;
+  const uur = (S.tijd * 24 + 24) % 24; $('klok').textContent = `${hoog > 0 ? '☀️' : '🌙'} ${String(Math.floor(uur)).padStart(2, '0')}:${String(Math.floor(uur % 1 * 60)).padStart(2, '0')}`;
+}
+
+// ---------- hoofdlus ----------
+const klok = new THREE.Clock();
+let spelBezig = false, bewaarTimer = 0, uiTimer = 0, beelden = 0;
+function lus() {
+  const dt = Math.min(klok.getDelta(), 0.05), t = klok.elapsedTime;
+  waterUni.uTijd.value = t;
+  if (spelBezig) { S.speeltijd += dt; updateSpeler(dt, t); }
+  if (!inBoot) updateBootDrijven(t);
+  updateCamera(dt);
+  updateDag(dt);
+  // voorwerpen
+  for (const it of items) { if (S.gepakt.includes(it.id)) continue; const pulse = 0.8 + Math.sin(t * 3 + it.pos.x) * 0.35; it.gloed.material.opacity = pulse; if (it.soort === 'schelp') it.obj.position.y = it.basisY + Math.sin(t * 2 + it.pos.z) * 0.03; }
+  for (let i = vliegers.length - 1; i >= 0; i--) {
+    const v = vliegers[i]; v.t += dt;
+    if (v.schat) { const k = schatKist; k.position.y = lerp(k.position.y, hoogte(schatPos.x, schatPos.z) + 0.02, 1 - Math.exp(-3 * dt)); if (v.t > 1.2) { k.userData.deksel.rotation.x = lerp(k.userData.deksel.rotation.x, -1.9, 1 - Math.exp(-4 * dt)); goud.visible = true; schatLicht.intensity = lerp(schatLicht.intensity, 20, dt * 2); if (Math.random() < 0.5) maakDeeltje(k.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xffcc33, new THREE.Vector3((Math.random() - 0.5) * 3, 3 + Math.random() * 3, (Math.random() - 0.5) * 3)); } if (v.t > 5) vliegers.splice(i, 1); continue; }
+    if (v.deksel) { v.obj.userData.deksel.rotation.x = lerp(v.obj.userData.deksel.rotation.x, -1.9, 1 - Math.exp(-5 * dt)); if (v.t > 1.5) vliegers.splice(i, 1); continue; }
+    const doel = speler.position.clone().add(new THREE.Vector3(0, 1.2, 0));
+    v.obj.position.lerp(doel, 1 - Math.exp(-8 * dt)); v.obj.scale.setScalar(Math.max(0.01, 1 - v.t * 2.2)); v.obj.rotation.y += dt * 10;
+    if (v.t > 0.45) { v.obj.visible = false; vliegers.splice(i, 1); }
+  }
+  for (let i = deeltjes.length - 1; i >= 0; i--) {
+    const d = deeltjes[i];
+    if (d.bron) { if (t > d.eind) { deeltjes.splice(i, 1); continue; } if (Math.random() < 0.6) { const p = speler.position.clone().add(new THREE.Vector3(Math.sin(kijkHoek) * 0.8, 0.1, Math.cos(kijkHoek) * 0.8)); maakDeeltje(p, 0xe3cd92, new THREE.Vector3((Math.random() - 0.5) * 3, 3 + Math.random() * 2, (Math.random() - 0.5) * 3)); } continue; }
+    d.leven -= dt; d.v.y -= 12 * dt; d.m.position.addScaledVector(d.v, dt); d.m.rotation.x += dt * 5;
+    if (d.leven <= 0) { scene.remove(d.m); deeltjes.splice(i, 1); }
+  }
+  // Joost kijkt naar de speler als die dichtbij is
+  const dj = speler.position.distanceTo(joost.position);
+  const doelHoek = dj < 12 ? Math.atan2(speler.position.x - joost.position.x, speler.position.z - joost.position.z) : Math.atan2(vuurPos.x - joost.position.x, vuurPos.z - joost.position.z);
+  joost.rotation.y = hoekLerp(joost.rotation.y, doelHoek, 1 - Math.exp(-3 * dt));
+  animeer(joost, t * 2, 0); joost.userData.hoofd.rotation.x = Math.sin(t * 0.8) * 0.05; joost.userData.armR.rotation.x = inGesprek() ? -0.5 + Math.sin(t * 5) * 0.3 : 0;
+  vraagteken.position.y = 2.75 + Math.sin(t * 3) * 0.1;
+  // vuur en lamp
+  vlammen.forEach((v, i) => { v.scale.set(1 + Math.sin(t * 13 + i) * 0.1, 1 + Math.sin(t * 17 + i * 2) * 0.2, 1 + Math.cos(t * 11 + i) * 0.1); v.rotation.y = t * (i ? -2 : 2); });
+  kampvuur.userData.licht.intensity = 12 + Math.sin(t * 20) * 2 + Math.sin(t * 7.3) * 2 + nacht * 14;
+  lamp.rotation.y = t * 0.6;
+  meeuwen.forEach(m => { const u = m.userData, a = t * u.v + u.f; m.position.set(u.cx + Math.cos(a) * u.rad, u.h + Math.sin(t * 0.5 + u.f) * 2, u.cz + Math.sin(a) * u.rad); m.rotation.y = -a + (u.v > 0 ? 0 : Math.PI); m.rotation.z = Math.sign(u.v) * -0.25; const f = Math.sin(t * 6 + u.f) * 0.5; u.l.rotation.z = f; u.r.rotation.z = -f; });
+  // interactie-hint
+  if (spelBezig) {
+    huidigDoel = inGesprek() ? null : zoekDoel();
+    const h = $('hint');
+    if (huidigDoel) { h.innerHTML = `<kbd>${mobiel ? '✋' : 'E'}</kbd>${huidigDoel.tekst}`; h.style.display = 'block'; } else h.style.display = 'none';
+    $('t-actie').style.opacity = huidigDoel || inGesprek() ? 1 : 0.45;
+    uiTimer -= dt; if (uiTimer <= 0) { uiTimer = 0.1; tekenKaart(); }
+    bewaarTimer -= dt; if (bewaarTimer <= 0) { bewaarTimer = 5; bewaar(); }
+  }
+  renderer.render(scene, camera);
+  beelden++;
+  requestAnimationFrame(lus);
+}
+
+// ---------- start ----------
+function herstel(b) {
+  Object.assign(S, b);
+  for (const it of items) if (S.gepakt.includes(it.id)) { it.gloed.visible = false; if (it.soort === 'kist') it.obj.userData.deksel.rotation.x = -1.9; else it.obj.visible = false; }
+  if (S.boot && S.bootPos) { boot.position.set(S.bootPos[0], 0, S.bootPos[1]); bootRicht = S.bootRicht || 0; }
+  if (S.schat) { schatKist.visible = true; schatKist.position.set(schatPos.x, hoogte(schatPos.x, schatPos.z) + 0.02, schatPos.z); schatKist.userData.deksel.rotation.x = -1.9; goud.visible = true; schatLicht.intensity = 20; }
+  if (S.inBoot && S.boot) { inBoot = true; }
+  else if (S.pos) { zetSpelerOp(S.pos[0], S.pos[2]); }
+}
+boot.position.copy(wrakPos); bootRicht = strandHoek + Math.PI / 2 + 0.4;
+zetSpelerOp(spelerStart.x, spelerStart.z);
+kijkHoek = Math.atan2(wrakPos.x - spelerStart.x, wrakPos.z - spelerStart.z) + Math.PI;
+camYaw = kijkHoek + Math.PI;
+if (bewaard && bewaard.gepakt) { herstel(bewaard); $('b-start').textContent = 'Verder spelen'; $('b-opnieuw').style.display = 'inline-block'; }
+zetBootStaat(); werkUI();
+camDoel.set(speler.position.x, speler.position.y + 1.6, speler.position.z);
+if (mobiel) { $('uitleg-toetsen').style.display = 'none'; $('uitleg-touch').style.display = 'grid'; }
+$('laden').style.display = 'none'; $('startknoppen').style.display = 'block';
+requestAnimationFrame(lus);
+
+$('b-start').onclick = () => {
+  $('start').style.display = 'none'; $('hud').style.display = 'block';
+  spelBezig = true; startGeluid(); klok.getDelta(); canvas.focus();
+  if (!bewaard || !bewaard.gepakt) praat([
+    ['', 'Je wordt wakker op een warm strand. Je hoofd bonkt. Achter je ligt je boot: lek geslagen, de mast gebroken.'],
+    ['', 'Boven op de heuvel zie je een vuurtoren. Misschien woont daar iemand die je kan helpen.'],
+    ['', mobiel ? 'Sleep links om te lopen, rechts om rond te kijken. Met ✋ doe je dingen.' : 'Loop met WASD, kijk rond door te slepen met de muis en gebruik E om dingen te doen.'],
+  ]);
+};
+$('b-opnieuw').onclick = () => { if (confirm('Alle voortgang wissen en opnieuw beginnen?')) { localStorage.removeItem(OPSLAG); location.reload(); } };
+// testhaak (handig voor geautomatiseerde tests)
+window.__spel = { beelden: () => beelden, S, speler, boot, items, hoogte, zetSpelerOp, schatPos, vt, ruine, joostPos, wrakPos };

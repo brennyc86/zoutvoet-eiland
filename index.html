@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b2a3a">
+<title>Zoutvoet-eiland</title>
+<meta name="description" content="3D-avontuur: gestrand op een eiland, verzamel strandgoed, repareer je boot en vaar naar de schat.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🏝️%3C/text%3E%3C/svg%3E">
+<style>
+:root{--paneel:rgba(10,30,42,.62);--rand:rgba(255,255,255,.16);--tekst:#f4efe0;--meta:#b9cfd6;--accent:#ffd27a;--goed:#8fe39a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b2a3a;color:var(--tekst);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;user-select:none;-webkit-user-select:none;touch-action:none}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
+.paneel{background:var(--paneel);border:1px solid var(--rand);border-radius:14px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 6px 24px rgba(0,0,0,.25)}
+#hud{position:fixed;inset:0;pointer-events:none;display:none}
+#opdracht{position:absolute;left:12px;top:12px;padding:10px 14px;max-width:min(330px,calc(100vw - 200px))}
+#opdracht h3{margin:0 0 4px;font:600 12px system-ui;text-transform:uppercase;letter-spacing:.14em;color:var(--accent)}
+#opdracht p{margin:0 0 6px}
+#opdracht ul{margin:0;padding:0;list-style:none;font-size:14px}
+#opdracht li{padding:1px 0;color:var(--meta)}
+#opdracht li.af{color:var(--goed)}
+#opdracht li.af::before{content:"✔ "}#opdracht li:not(.af)::before{content:"○ "}
+#rechtsboven{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+#kaartje{width:170px;height:170px;border-radius:50%;pointer-events:auto;cursor:pointer;display:block;border:2px solid var(--rand);box-shadow:0 6px 24px rgba(0,0,0,.3);transition:width .25s,height .25s,border-radius .25s}
+#kaartje.groot{width:min(78vw,78vh);height:min(78vw,78vh);border-radius:18px}
+#klok{padding:4px 10px;font-variant-numeric:tabular-nums;font-size:14px}
+#knoppen{display:flex;gap:6px;pointer-events:auto}
+.mini{pointer-events:auto;border:1px solid var(--rand);background:var(--paneel);color:var(--tekst);border-radius:10px;min-width:38px;height:34px;font-size:16px;cursor:pointer;backdrop-filter:blur(8px)}
+#tas{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:6px;padding:6px 8px}
+.vak{min-width:58px;padding:4px 8px;text-align:center;border-radius:10px;background:rgba(255,255,255,.06);opacity:.45;transition:opacity .3s,background .3s}
+.vak.heb{opacity:1;background:rgba(255,210,122,.16)}
+.vak b{display:block;font-size:22px;line-height:1.1}
+.vak span{font-size:12px;color:var(--meta);white-space:nowrap}
+#hint{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);padding:8px 16px;font-weight:600;display:none;white-space:nowrap}
+#hint kbd{display:inline-block;border:1px solid var(--accent);color:var(--accent);border-radius:6px;padding:0 7px;margin-right:6px;font:600 13px system-ui}
+#meldingen{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px}
+.melding{padding:7px 16px;animation:komt 3.2s forwards;font-weight:600}
+@keyframes komt{0%{opacity:0;transform:translateY(-8px)}8%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0}}
+#gesprek{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(640px,calc(100vw - 24px));padding:14px 18px 12px;display:none;pointer-events:auto;cursor:pointer;z-index:5}
+#gesprek .wie{font:600 13px system-ui;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin-bottom:4px}
+#gesprek .wat{font-size:17px;line-height:1.45;min-height:50px}
+#gesprek .verder{text-align:right;font-size:12px;color:var(--meta);margin-top:4px}
+#start,#gewonnen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(900px 600px at 50% 30%,rgba(20,70,90,.55),rgba(5,20,30,.88));z-index:10;padding:16px}
+#gewonnen{display:none}
+.doos{max-width:520px;width:100%;padding:26px 26px 20px;text-align:center}
+.doos h1{margin:0 0 4px;font:700 38px Georgia,serif;color:var(--accent);letter-spacing:.02em;text-shadow:0 3px 18px rgba(255,190,90,.35)}
+.doos .sub{color:var(--meta);margin:0 0 16px}
+.doos p{margin:8px 0}
+.besturing{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;text-align:left;margin:16px auto;max-width:380px;font-size:14px}
+.besturing kbd{font:600 12px system-ui;border:1px solid var(--rand);border-radius:6px;padding:1px 6px;background:rgba(255,255,255,.07);white-space:nowrap}
+.groot-knop{font:600 18px system-ui;color:#2b1a00;background:linear-gradient(#ffe2a0,#f4b94f);border:0;border-radius:12px;padding:12px 30px;margin:6px;cursor:pointer;box-shadow:0 4px 18px rgba(244,185,79,.35)}
+.groot-knop.tweede{background:rgba(255,255,255,.12);color:var(--tekst);box-shadow:none;border:1px solid var(--rand)}
+.klein{font-size:12px;color:var(--meta);margin-top:14px}
+.klein a{color:var(--meta)}
+#laden{color:var(--meta);font-size:14px}
+/* aanraakbesturing */
+#touch{display:none}
+.mobiel #touch{display:block}
+#stok{position:fixed;width:120px;height:120px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);display:none;pointer-events:none;z-index:4}
+#knop-stok{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;background:rgba(255,255,255,.45)}
+.tknop{position:fixed;width:70px;height:70px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(10,30,42,.5);color:#fff;font:600 13px system-ui;z-index:4;pointer-events:auto;display:flex;align-items:center;justify-content:center;flex-direction:column}
+.tknop b{font-size:22px;line-height:1}
+#t-spring{right:18px;bottom:28px}
+#t-actie{right:100px;bottom:62px;border-color:var(--accent)}
+.mobiel #tas{bottom:auto;top:64px;left:12px;transform:none;flex-direction:column;padding:4px}
+.mobiel .vak{min-width:46px;padding:2px 4px}.mobiel .vak b{font-size:18px}.mobiel .vak span{font-size:10px}
+.mobiel #opdracht{max-width:calc(100vw - 150px);font-size:13px;padding:8px 10px}
+.mobiel #opdracht ul{display:none}
+.mobiel #opdracht.open ul{display:block}
+.mobiel #kaartje:not(.groot){width:110px;height:110px}
+.mobiel #hint{bottom:150px}
+@media (max-height:500px){.doos{padding:14px}.doos h1{font-size:28px}.besturing{margin:8px auto}}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+
+<div id="hud">
+  <div id="opdracht" class="paneel"><h3>Opdracht</h3><p id="opdr-tekst"></p><ul id="opdr-lijst"></ul></div>
+  <div id="rechtsboven">
+    <canvas id="kaartje" width="440" height="440" title="Klik om de kaart groter te maken"></canvas>
+    <div style="display:flex;gap:6px;align-items:center">
+      <div id="klok" class="paneel">06:00</div>
+      <div id="knoppen"><button class="mini" id="b-geluid" title="Geluid aan/uit">🔊</button><button class="mini" id="b-hulp" title="Besturing (H)">?</button></div>
+    </div>
+  </div>
+  <div id="meldingen"></div>
+  <div id="hint" class="paneel"></div>
+  <div id="tas" class="paneel">
+    <div class="vak" id="v-plank"><b>🪵</b><span>0/3 planken</span></div>
+    <div class="vak" id="v-touw"><b>🪢</b><span>touw</span></div>
+    <div class="vak" id="v-zeil"><b>⛵</b><span>zeil</span></div>
+    <div class="vak" id="v-kaart"><b>🗺️</b><span>schatkaart</span></div>
+    <div class="vak" id="v-schelp"><b>🐚</b><span>0/20</span></div>
+  </div>
+</div>
+
+<div id="gesprek" class="paneel"><div class="wie"></div><div class="wat"></div><div class="verder">tik of druk op E ▸</div></div>
+
+<div id="touch">
+  <div id="stok"><div id="knop-stok"></div></div>
+  <button class="tknop" id="t-actie"><b>✋</b>actie</button>
+  <button class="tknop" id="t-spring"><b>⤒</b>spring</button>
+</div>
+
+<div id="start">
+  <div class="doos paneel">
+    <h1>Zoutvoet-eiland</h1>
+    <p class="sub">Een storm, een kapotte boot en een eiland vol geheimen.</p>
+    <p>Je bent gestrand. Verzamel strandgoed, help de oude vuurtorenwachter, repareer je boot en vaar naar de verloren schat van kapitein Zoutvoet.</p>
+    <div class="besturing" id="uitleg-toetsen">
+      <kbd>W A S D</kbd><span>lopen (of pijltjes)</span>
+      <kbd>Shift</kbd><span>rennen</span>
+      <kbd>Spatie</kbd><span>springen</span>
+      <kbd>E</kbd><span>oppakken, praten, aan boord gaan</span>
+      <kbd>Muis slepen</kbd><span>camera draaien, scrollen = zoomen</span>
+      <kbd>M</kbd><span>grote kaart</span>
+    </div>
+    <div class="besturing" id="uitleg-touch" style="display:none">
+      <kbd>Links slepen</kbd><span>lopen (ver duwen = rennen)</span>
+      <kbd>Rechts slepen</kbd><span>camera draaien</span>
+      <kbd>✋ actie</kbd><span>oppakken, praten, aan boord gaan</span>
+      <kbd>Kaartje</kbd><span>tik voor de grote kaart</span>
+    </div>
+    <div id="laden">Eiland wordt opgebouwd…</div>
+    <div id="startknoppen" style="display:none">
+      <button class="groot-knop" id="b-start">Begin avontuur</button>
+      <button class="groot-knop tweede" id="b-opnieuw" style="display:none">Opnieuw beginnen</button>
+    </div>
+    <p class="klein">AI-gegenereerd spel, gemaakt met Claude naar idee van Brendan Koster · <a href="https://brennyc86.github.io/games/">meer games</a></p>
+  </div>
+</div>
+
+<div id="gewonnen">
+  <div class="doos paneel">
+    <h1>De schat is van jou!</h1>
+    <p class="sub">Kapitein Zoutvoet zou trots zijn.</p>
+    <p id="score"></p>
+    <p>Je kunt gewoon verder spelen: vaar rond, zoek de laatste schelpen of kijk naar de vuurtoren in de nacht.</p>
+    <button class="groot-knop" id="b-verder">Verder spelen</button>
+  </div>
+</div>
+
+<script type="module" src="spel.js"></script>
+</body>
+</html>
