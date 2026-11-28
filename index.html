@@ -64,6 +64,19 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
 #chatvak{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);width:min(520px,calc(100vw - 24px));padding:6px;display:none;gap:6px;z-index:6}
 #chatin{flex:1;min-width:0;background:rgba(0,0,0,.25);border:1px solid var(--rand);border-radius:10px;color:var(--tekst);font:16px system-ui;padding:8px 10px;outline:none}
 .mobiel #chatvak{bottom:auto;top:12px}
+#bouwmenu{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(620px,calc(100vw - 20px));max-height:calc(100vh - 30px);overflow:auto;padding:14px 16px;display:none;z-index:7;text-align:center}
+#bouwmenu h3{margin:0;font:600 13px system-ui;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+#bouwlijst{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin:10px 0 4px}
+.bouwkaart{background:rgba(255,255,255,.07);border:1px solid var(--rand);border-radius:12px;color:var(--tekst);padding:8px 6px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;font:inherit}
+.bouwkaart:hover,.bouwkaart:focus-visible{background:rgba(255,210,122,.18);border-color:var(--accent);outline:none}
+.bouwkaart b{font-size:28px;line-height:1.1}.bouwkaart span{font-weight:600}.bouwkaart small{font-size:11px;color:var(--meta);line-height:1.25}
+#bouwbalk{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);display:none;align-items:center;gap:6px;padding:6px 8px;z-index:5;max-width:calc(100vw - 16px)}
+#bouwtekst{padding:0 8px;font-weight:600;font-size:14px}
+#bouwbalk .ok{background:rgba(95,224,138,.25);border-color:#5fe08a;padding:0 12px;white-space:nowrap}
+#bouwbalk .mini{flex-shrink:0}#bouwtekst{max-width:340px}
+#bouwbalk .ok:disabled{opacity:.4}
+#slaap{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity 1.2s;z-index:8}
+.mobiel #bouwbalk{bottom:150px;flex-wrap:wrap;justify-content:center}
 /* aanraakbesturing */
 #touch{display:none}
 .mobiel #touch{display:block}
@@ -96,7 +109,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
     <div style="display:flex;gap:6px;align-items:center">
       <div id="klok" class="paneel">06:00</div>
       <div id="online" class="paneel" title="Spelers op het eiland">👥 1</div>
-      <div id="knoppen"><button class="mini" id="b-chat" title="Iets zeggen (T)">💬</button><button class="mini" id="b-geluid" title="Geluid aan/uit">🔊</button><button class="mini" id="b-hulp" title="Besturing (H)">?</button></div>
+      <div id="knoppen"><button class="mini" id="b-bouw" title="Bouwen (B)">🔨</button><button class="mini" id="b-chat" title="Iets zeggen (T)">💬</button><button class="mini" id="b-geluid" title="Geluid aan/uit">🔊</button><button class="mini" id="b-hulp" title="Besturing (H)">?</button></div>
     </div>
   </div>
   <div id="meldingen"></div>
@@ -106,11 +119,16 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
     <div class="vak" id="v-touw"><b>🪢</b><span>touw</span></div>
     <div class="vak" id="v-zeil"><b>⛵</b><span>zeil</span></div>
     <div class="vak" id="v-kaart"><b>🗺️</b><span>schatkaart</span></div>
+    <div class="vak" id="v-fles"><b>🍾</b><span>0/5 post</span></div>
     <div class="vak" id="v-schelp"><b>🐚</b><span>0/20</span></div>
   </div>
 </div>
 
 <form id="chatvak" class="paneel" autocomplete="off"><input id="chatin" maxlength="200" placeholder="Zeg iets tegen de andere spelers…" enterkeyhint="send"><button class="mini" type="submit">➤</button></form>
+
+<div id="bouwmenu" class="paneel"><h3>Bouwen</h3><p class="klein2">Kies wat je wilt bouwen. Het verschijnt voor je: groen = kan hier, rood = kan hier niet.</p><div id="bouwlijst"></div><button class="link" id="b-bouwdicht">Sluiten (B)</button></div>
+<div id="bouwbalk" class="paneel"><span id="bouwtekst"></span><button class="mini" id="bb-links" title="Draaien (R)">⟲</button><button class="mini" id="bb-rechts" title="Draaien (Shift+R)">⟳</button><button class="mini ok" id="bb-ok">✔ Plaatsen</button><button class="mini" id="bb-stop" title="Stoppen (Esc)">✖</button></div>
+<div id="slaap"></div>
 
 <div id="gesprek" class="paneel"><div class="wie"></div><div class="wat"></div><div class="verder">tik of druk op E ▸</div></div>
 
@@ -133,12 +151,14 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:non
       <kbd>Muis slepen</kbd><span>camera draaien, scrollen = zoomen</span>
       <kbd>M</kbd><span>grote kaart</span>
       <kbd>T</kbd><span>iets zeggen tegen andere spelers</span>
+      <kbd>B</kbd><span>bouwen: huisje, haven, lantaarn… (R = draaien)</span>
     </div>
     <div class="besturing" id="uitleg-touch" style="display:none">
       <kbd>Links slepen</kbd><span>lopen (ver duwen = rennen)</span>
       <kbd>Rechts slepen</kbd><span>camera draaien</span>
       <kbd>✋ actie</kbd><span>oppakken, praten, aan boord gaan</span>
       <kbd>Kaartje</kbd><span>tik voor de grote kaart</span>
+      <kbd>🔨</kbd><span>bouwen: huisje, haven, lantaarn…</span>
     </div>
     <div id="laden">Eiland wordt opgebouwd…</div>
     <div id="inlogvak" style="display:none">

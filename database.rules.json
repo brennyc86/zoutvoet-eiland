@@ -21,6 +21,13 @@
           ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
           ".validate": "newData.hasChildren(['uid', 'naam', 'tekst', 't']) && newData.child('tekst').isString() && newData.child('tekst').val().length <= 200 && newData.child('naam').isString() && newData.child('naam').val().length <= 40 && newData.child('t').val() === now"
         }
+      },
+      "bouw": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('uid').val() === auth.uid))",
+          ".validate": "newData.hasChildren(['s', 'x', 'z', 'r', 'y', 'uid', 'naam', 't']) && newData.child('s').isString() && newData.child('s').val().length <= 16 && newData.child('x').isNumber() && newData.child('z').isNumber() && newData.child('r').isNumber() && newData.child('y').isNumber() && newData.child('naam').isString() && newData.child('naam').val().length <= 40 && newData.child('t').val() === now"
+        }
       }
     }
   }

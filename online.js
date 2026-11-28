@@ -95,3 +95,14 @@ export function chat(naam, tekst) {
   if (!db || !staat.gebruiker) return;
   D.push(D.ref(db, `${PAD}/chat`), { uid: staat.gebruiker.uid, naam, tekst: tekst.slice(0, 200), t: D.serverTimestamp() }).catch(() => { });
 }
+
+// ---------- samen bouwen ----------
+export function luisterBouw(opNieuw, opWeg, opFout) {
+  if (!db || !staat.gebruiker) return false;
+  const r = D.ref(db, `${PAD}/bouw`);
+  D.onChildAdded(r, s => opNieuw(s.key, s.val()), e => opFout?.(e));
+  D.onChildRemoved(r, s => opWeg(s.key));
+  return true;
+}
+export function bouwPlaats(d) { return D.push(D.ref(db, `${PAD}/bouw`), { ...d, uid: staat.gebruiker.uid, t: D.serverTimestamp() }).then(() => true, () => false); }
+export function bouwWeg(id) { return D.remove(D.ref(db, `${PAD}/bouw/${id}`)).catch(() => { }); }

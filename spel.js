@@ -29,6 +29,14 @@ function fbm(x, y) { let s = 0, a = 0.5, f = 1, n = 0; for (let o = 0; o < 5; o+
 
 const EILANDJE = { x: 235, z: 175 };
 const VT_HEUVEL = { x: 48, z: -42 };
+// extra eilanden: allemaal buiten het gebied van het hoofdeiland, zodat bestaande plekken niet verschuiven
+const EILANDEN = [
+  { naam: 'Palmeiland', x: -262, z: -40, rx: 38, rz: 30, H: 5, soort: 'palm' },
+  { naam: 'Rotseiland', x: 40, z: -262, rx: 42, rz: 40, H: 26, soort: 'rots' },
+  { naam: 'Vulkaaneiland', x: 195, z: -262, rx: 32, rz: 32, H: 30, soort: 'vulkaan' },
+  { naam: 'Woudeiland', x: -262, z: 205, rx: 50, rz: 45, H: 15, soort: 'bos' },
+  { naam: 'Lange Zandbank', x: 340, z: -60, rx: 16, rz: 58, H: 2.6, soort: 'zand' },
+];
 function hoogte(x, z) {
   const d = Math.hypot(x, z * 1.25);
   const m = 1 - d / 135;
@@ -38,6 +46,19 @@ function hoogte(x, z) {
   const di = Math.hypot(x - EILANDJE.x, z - EILANDJE.z);
   const hi = (1 - di / 34) * 7 + (fbm(x * 0.05, z * 0.05) - 0.5) * 2;
   h = Math.max(h, hi);
+  for (const e of EILANDEN) {
+    const di = Math.hypot((x - e.x) / e.rx, (z - e.z) / e.rz);
+    if (di > 1.6) continue;
+    const f = 1 - di; let he;
+    if (f > 0) {
+      const n = fbm(x * 0.04 + e.x, z * 0.04 + e.z);
+      if (e.soort === 'vulkaan') { he = e.H * Math.pow(f, 1.3) + (n - 0.5) * 3; if (di < 0.16) he -= (0.16 - di) * 60; }
+      else if (e.soort === 'rots') he = e.H * f * (0.55 + n * 0.9) + Math.abs(n - 0.5) * 10 * f;
+      else he = e.H * Math.sqrt(f) * (0.8 + n * 0.4);
+      he += 0.4;
+    } else he = f * 30; // steil naar diep water: zwemmen gaat niet, varen wel
+    if (he > h) h = he;
+  }
   if (h > 0 && h < 4) h = h * (0.35 + 0.65 * h / 4); // vlakker strand
   return Math.max(h, -12);
 }
@@ -100,9 +121,9 @@ scene.add(maan);
 
 // ---------- terrein ----------
 const T_MIDDEN = { x: 60, z: 40 }, T_GROOTTE = 500, T_SEG = 250;
-{
-  const g = new THREE.PlaneGeometry(T_GROOTTE, T_GROOTTE, T_SEG, T_SEG);
-  g.rotateX(-Math.PI / 2); g.translate(T_MIDDEN.x, 0, T_MIDDEN.z);
+function maakTerrein(cx, cz, grootte, seg) {
+  const g = new THREE.PlaneGeometry(grootte, grootte, seg, seg);
+  g.rotateX(-Math.PI / 2); g.translate(cx, 0, cz);
   const pos = g.attributes.position, kl = [], c = new THREE.Color();
   const zand = new THREE.Color(0xead79f), natZand = new THREE.Color(0xb59f6e), gras1 = new THREE.Color(0x76b34c), gras2 = new THREE.Color(0x4a8a37), rots = new THREE.Color(0x8b8578), diep = new THREE.Color(0x5d7f78);
   for (let i = 0; i < pos.count; i++) {
@@ -122,6 +143,9 @@ const T_MIDDEN = { x: 60, z: 40 }, T_GROOTTE = 500, T_SEG = 250;
   terrein.receiveShadow = true;
   scene.add(terrein);
 }
+maakTerrein(T_MIDDEN.x, T_MIDDEN.z, T_GROOTTE, T_SEG);
+for (const e of EILANDEN) { const gr = Math.ceil(Math.max(e.rx, e.rz) * 2.5); maakTerrein(e.x, e.z, gr, Math.round(gr / 2)); }
+{ const zb = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), new THREE.MeshStandardMaterial({ color: 0x3a6660, roughness: 1 })); zb.rotation.x = -Math.PI / 2; zb.position.y = -12.3; scene.add(zb); }
 
 // ---------- water ----------
 const waterUni = { uTijd: { value: 0 } };
@@ -287,17 +311,17 @@ function denGeo() {
   return mergeGeometries(d);
 }
 const boomMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
-function plantBomen(geo, n, kies) {
+function plantBomen(geo, n, kies, rnd = R) {
   const plekken = [];
   for (let i = 0; i < n * 8 && plekken.length < n; i++) { const p = kies(); if (p) plekken.push(p); }
   const im = new THREE.InstancedMesh(geo, boomMat, plekken.length);
   im.castShadow = true; im.receiveShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), c = new THREE.Color(), e = new THREE.Euler();
   plekken.forEach((p, i) => {
-    const sc = 0.75 + R() * 0.6;
-    e.set((R() - 0.5) * 0.12, R() * 6.28, (R() - 0.5) * 0.12); q.setFromEuler(e); s.setScalar(sc);
+    const sc = 0.75 + rnd() * 0.6;
+    e.set((rnd() - 0.5) * 0.12, rnd() * 6.28, (rnd() - 0.5) * 0.12); q.setFromEuler(e); s.setScalar(sc);
     m.compose(new THREE.Vector3(p.x, p.y - 0.15, p.z), q, s); im.setMatrixAt(i, m);
-    c.setHSL(0, 0, 0.85 + R() * 0.3); im.setColorAt(i, c);
+    c.setHSL(0, 0, 0.85 + rnd() * 0.3); im.setColorAt(i, c);
     botsers.push({ x: p.x, z: p.z, r: 0.5 * sc + 0.2 });
     vrijeZones.push({ x: p.x, z: p.z, r: 1.2 });
   });
@@ -461,11 +485,74 @@ const meeuwen = [];
   }
 }
 
+// ---------- nieuwe eilanden aankleden ----------
+const R2 = rng(4242);
+function zoekPlekE(e, hmin, hmax, maxHelling = 0.7) {
+  for (let i = 0; i < 3000; i++) {
+    const a = R2() * 6.283, rr = Math.sqrt(R2()), x = e.x + Math.cos(a) * rr * e.rx, z = e.z + Math.sin(a) * rr * e.rz, h = hoogte(x, z);
+    if (h < hmin || h > hmax || helling(x, z) > maxHelling || !isVrij(x, z)) continue;
+    return new THREE.Vector3(x, h, z);
+  }
+  return null;
+}
+const [E_PALM, E_ROTS, E_VULK, E_WOUD, E_ZAND] = EILANDEN;
+{
+  const pg = palmGeo(), lg = loofboomGeo(), dg = denGeo();
+  plantBomen(pg, 28, () => zoekPlekE(E_PALM, 0.8, 6), R2);
+  plantBomen(pg, 10, () => zoekPlekE(E_WOUD, 0.8, 3.5), R2);
+  plantBomen(lg, 70, () => zoekPlekE(E_WOUD, 3, 18), R2);
+  plantBomen(dg, 30, () => zoekPlekE(E_WOUD, 8, 30), R2);
+  plantBomen(dg, 22, () => zoekPlekE(E_ROTS, 4, 22, 0.9), R2);
+  plantBomen(pg, 8, () => zoekPlekE(E_VULK, 0.8, 4), R2);
+  plantBomen(pg, 5, () => zoekPlekE(E_ZAND, 0.6, 3), R2);
+  // stenen
+  const plan = [[E_ROTS, 40, 0x8f8a80], [E_VULK, 24, 0x4a4440], [E_PALM, 5, 0x9a948a], [E_WOUD, 8, 0x9a948a], [E_ZAND, 4, 0xb0a890]];
+  for (const [e, n, k] of plan) {
+    const im = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: k, flatShading: true, roughness: 1 }), n);
+    im.castShadow = im.receiveShadow = true; const m = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(); let c = 0;
+    for (let i = 0; i < n; i++) { const p = zoekPlekE(e, -0.5, 40, 2); if (!p) continue; const sc = 0.4 + R2() ** 2 * (e === E_ROTS ? 2.6 : 1.4); eu.set(R2() * 3, R2() * 3, R2() * 3); q.setFromEuler(eu); m.compose(new THREE.Vector3(p.x, p.y + sc * 0.2, p.z), q, new THREE.Vector3(sc * (1 + R2() * 0.5), sc * 0.75, sc)); im.setMatrixAt(c++, m); if (sc > 0.7) botsers.push({ x: p.x, z: p.z, r: sc * 0.9 }); }
+    im.count = c; scene.add(im);
+  }
+  // gras
+  const gm = new THREE.InstancedMesh(new THREE.ConeGeometry(0.1, 0.7, 3), new THREE.MeshStandardMaterial({ color: 0x5f9c3c, roughness: 1 }), 1400);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), c = new THREE.Color(); let gi = 0;
+  for (const e of [E_WOUD, E_PALM, E_ROTS]) for (let i = 0; i < 2500 && gi < 1400; i++) {
+    const a = R2() * 6.283, rr = Math.sqrt(R2()), x = e.x + Math.cos(a) * rr * e.rx, z = e.z + Math.sin(a) * rr * e.rz, h = hoogte(x, z);
+    if (h < 2.6 || h > 22 || helling(x, z) > 0.8 || R2() < 0.4) continue;
+    eu.set((R2() - 0.5) * 0.5, R2() * 3, (R2() - 0.5) * 0.5); q.setFromEuler(eu); m.compose(new THREE.Vector3(x, h + 0.25, z), q, new THREE.Vector3(1, 0.6 + R2() * 0.8, 1)); gm.setMatrixAt(gi, m); c.setHSL(0.25 + R2() * 0.06, 0.5, 0.32 + R2() * 0.12); gm.setColorAt(gi++, c);
+  }
+  gm.count = gi; scene.add(gm);
+}
+// rook uit de vulkaan
+const rookTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(210,210,210,.9)'); gr.addColorStop(1, 'rgba(200,200,200,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+const rookBasis = new THREE.Vector3(E_VULK.x, hoogte(E_VULK.x + E_VULK.rx * 0.16, E_VULK.z) + 1, E_VULK.z);
+const rook = [];
+for (let i = 0; i < 10; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: rookTex, transparent: true, depthWrite: false })); s.userData.f = i / 10; scene.add(s); rook.push(s); }
+// flessenpost: één per nieuw eiland
+const FLESTEKSTEN = [
+  'Dag 12. Alleen kokosnoten. Kapitein Zoutvoet liet me hier achter omdat mijn koffie te slap was. Als iemand dit vindt: neem koffie mee. Sterke. — Kok Pieter',
+  'Wie de rotsen beklimt, ziet bij helder weer alle eilanden tegelijk. Joost zegt dat je zijn vuurtoren herkent aan één flits per paar tellen. Ik tel er twee. Ik vertrouw Joost niet.',
+  'De berg rookt weer. Zoutvoet beweerde dat hij er ooit een ei op bakte. Ik heb het geprobeerd. Het ei won.',
+  'In dit bos groeit het beste hout van de hele archipel. Prima voor huizen en steigers, mocht je ooit een eigen haven willen bouwen. Druk op B, zeggen ze. Geen idee wat dat betekent.',
+  'Bij laag water loop je hier kilometers droog. Bij hoog water: neem een boot. Groet, een zeer natte zeeman.',
+];
+EILANDEN.forEach((e, i) => {
+  const p = zoekPlekE(e, 0.3, 2.2, 0.8) || zoekPlekE(e, 0.2, 8, 1.5); if (!p) return;
+  const g = new THREE.Group(), glasM = M(0x3f9a5a, { transparent: true, opacity: 0.75, roughness: 0.15 });
+  const deel = (geo, mat, x) => { const m = mesh(geo, mat, x, 0.12, 0); m.rotation.z = Math.PI / 2; g.add(m); };
+  deel(new THREE.CylinderGeometry(0.11, 0.13, 0.42, 10), glasM, 0); deel(new THREE.CylinderGeometry(0.05, 0.08, 0.16, 8), glasM, 0.28);
+  deel(new THREE.CylinderGeometry(0.045, 0.045, 0.06, 6), M(0xb08850), 0.38); deel(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 6), M(0xf3ead2), 0);
+  g.rotation.y = R2() * 6.28;
+  voegItem('fles' + i, 'fles', new THREE.Vector3(p.x, p.y + 0.02, p.z), g, 1.8);
+});
+
 // ---------- spelstaat ----------
 const OPSLAG = 'zoutvoet-eiland-v1';
 const S = { fase: 0, gepakt: [], touw: false, kaart: false, zeil: false, boot: false, schat: false, tijd: 0.3, speeltijd: 0, pos: null, inBoot: false, bootPos: null, bootRicht: 0 };
 const telPlanken = () => S.gepakt.filter(i => i.startsWith('plank')).length;
 const telSchelpen = () => S.gepakt.filter(i => i.startsWith('schelp')).length;
+const telFlessen = () => S.gepakt.filter(i => i.startsWith('fles')).length;
+const totaalFlessen = items.filter(i => i.soort === 'fles').length;
 const totaalSchelpen = items.filter(i => i.soort === 'schelp').length;
 const alleOnderdelen = () => telPlanken() >= 3 && S.touw && S.zeil;
 let gebruiker = null, mijnNaam = 'Zeeman';
@@ -527,6 +614,7 @@ function werkUI() {
   const pl = telPlanken(), sc = telSchelpen();
   $('v-plank').classList.toggle('heb', pl > 0); $('v-plank').querySelector('span').textContent = `${pl}/3 planken`;
   $('v-touw').classList.toggle('heb', S.touw); $('v-zeil').classList.toggle('heb', S.zeil); $('v-kaart').classList.toggle('heb', S.kaart);
+  $('v-fles').classList.toggle('heb', telFlessen() > 0); $('v-fles').querySelector('span').textContent = `${telFlessen()}/${totaalFlessen} post`;
   $('v-schelp').classList.toggle('heb', sc > 0); $('v-schelp').querySelector('span').textContent = `${sc}/${totaalSchelpen}`;
   let tekst, lijst = [];
   if (S.fase === 0) tekst = 'Je bent gestrand. Op de heuvel staat een vuurtoren: misschien woont daar iemand die kan helpen.';
@@ -534,7 +622,7 @@ function werkUI() {
     tekst = alleOnderdelen() ? 'Je hebt alles! Ga terug naar je boot op het strand en repareer hem.' : 'Verzamel wat je nodig hebt om je boot te repareren.';
     lijst = [[`3 planken (strandgoed) — ${pl}/3`, pl >= 3], ['Touw uit de kist bij de ruïne', S.touw], [`Zeil van Joost: breng 8 schelpen — ${Math.min(sc, 8)}/8`, S.zeil], ['Repareer de boot', false]];
   } else if (!S.schat) { tekst = 'Vaar met je boot naar het eilandje in het noordoosten en zoek het rode kruis van de schatkaart.'; lijst = [['Boot gerepareerd', true], ['Naar het eilandje varen', false], ['Graaf bij het kruis', false]]; }
-  else { tekst = `De schat is gevonden! Vrij spelen: verzamel alle schelpen (${sc}/${totaalSchelpen}).`; }
+  else { tekst = `De schat is gevonden! Bouw je eigen plekje (B), verken de andere eilanden en vind de flessenpost (${telFlessen()}/${totaalFlessen}) en alle schelpen (${sc}/${totaalSchelpen}).`; }
   $('opdr-tekst').textContent = tekst;
   $('opdr-lijst').innerHTML = lijst.map(([t, af]) => `<li class="${af ? 'af' : ''}">${t}</li>`).join('');
   vraagteken.visible = S.fase === 0 || (!S.zeil && sc >= 8);
@@ -545,7 +633,7 @@ $('opdracht').style.pointerEvents = 'auto';
 
 // minikaart
 const kaartBasis = document.createElement('canvas'); kaartBasis.width = kaartBasis.height = 440;
-const K_MIN = { x: -170, z: -150 }, K_GROOT = 450;
+const K_MIN = { x: -345, z: -335 }, K_GROOT = 770;
 {
   const g = kaartBasis.getContext('2d'), img = g.createImageData(440, 440);
   for (let j = 0; j < 440; j++) for (let i = 0; i < 440; i++) {
@@ -565,12 +653,16 @@ function tekenKaart() {
   const g = kaartCtx, groot = $('kaartje').classList.contains('groot');
   g.save(); g.clearRect(0, 0, 440, 440);
   const [px, pz] = naarKaart(speler.position.x, speler.position.z);
-  const zoom = groot ? 1 : 2.2;
+  const zoom = groot ? 1 : 3.4;
   g.translate(220, 220); g.scale(zoom, zoom); g.translate(groot ? -220 : -px, groot ? -220 : -pz);
   g.fillStyle = '#195a96'; g.fillRect(-600, -600, 1640, 1640);
   g.drawImage(kaartBasis, 0, 0);
   const stip = (x, z, kl, r = 5, tekst) => { const [a, b] = naarKaart(x, z); g.beginPath(); g.arc(a, b, r / zoom * 1.6, 0, 6.29); g.fillStyle = kl; g.fill(); g.lineWidth = 1.5 / zoom * 1.6; g.strokeStyle = '#0008'; g.stroke(); if (tekst && groot) { g.font = `600 ${13}px system-ui`; g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 3; g.strokeText(tekst, a + 9, b + 4); g.fillText(tekst, a + 9, b + 4); } };
   stip(vt.x, vt.z, '#ff5a4a', 5, 'Vuurtoren');
+  if (groot) for (const e of [...EILANDEN, { naam: 'Zoutvoet-eiland', x: 0, z: 100, rz: 0 }, ...(S.kaart ? [{ naam: 'Schateilandje', x: EILANDJE.x, z: EILANDJE.z, rz: 34 }] : [])]) {
+    const [a, b] = naarKaart(e.x, e.z + (e.rz || 0) + 6); g.font = 'italic 600 13px Georgia,serif'; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = '#0009'; g.fillStyle = '#ffe9b0'; g.strokeText(e.naam, a, b + 10); g.fillText(e.naam, a, b + 10); g.textAlign = 'left';
+  }
+  for (const gb of gebouwen.values()) { const [a, b] = naarKaart(gb.voetW.cx, gb.voetW.cz); g.fillStyle = gb.d.s === 'steiger' ? '#8a6339' : '#e0a060'; g.fillRect(a - 2.2 / zoom * 1.6, b - 2.2 / zoom * 1.6, 4.4 / zoom * 1.6, 4.4 / zoom * 1.6); }
   if (S.fase > 0 && !S.touw) stip(ruine.x, ruine.z, '#ffd27a', 5, 'Ruïne (touw)');
   if (S.kaart && !S.schat) { const [a, b] = naarKaart(schatPos.x, schatPos.z), r = 7 / zoom * 1.6; g.strokeStyle = '#e02020'; g.lineWidth = 3 / zoom * 1.6; g.beginPath(); g.moveTo(a - r, b - r); g.lineTo(a + r, b + r); g.moveTo(a + r, b - r); g.lineTo(a - r, b + r); g.stroke(); }
   stip(boot.position.x, boot.position.z, '#ffffff', 4, S.boot ? 'Boot' : 'Wrak');
@@ -595,6 +687,9 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyE' || e.code === 'KeyF' || e.code === 'Enter') { e.preventDefault(); actie(); }
   if (e.code === 'Space') { e.preventDefault(); if (inGesprek()) volgendeRegel(); else springVraag = true; }
   if (e.code === 'KeyM') $('kaartje').classList.toggle('groot');
+  if (e.code === 'KeyB') { if (bouwModus) stopBouwModus(); else if ($('bouwmenu').style.display === 'block') sluitBouwmenu(); else openBouwmenu(); }
+  if (e.code === 'KeyR' && bouwModus && !bouwModus.afbreken) bouwModus.extra += (e.shiftKey ? -1 : 1) * Math.PI / 4;
+  if (e.code === 'Escape') { stopBouwModus(); sluitBouwmenu(); }
   if (e.code === 'KeyH') toonHulp();
 });
 addEventListener('keyup', e => { toets[e.code] = false; });
@@ -628,13 +723,13 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); camDoelAfstand = kle
 $('t-actie').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (inGesprek()) volgendeRegel(); else actie(); });
 $('t-spring').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (inGesprek()) volgendeRegel(); else springVraag = true; });
 $('b-hulp').onclick = () => toonHulp();
-function toonHulp() { praat(mobiel ? [['Besturing', 'Sleep links op het scherm om te lopen (ver duwen = rennen) en rechts om de camera te draaien. Met ✋ pak je dingen op, praat je en ga je aan boord.'], ['Besturing', 'Tik op het kaartje rechtsboven voor de grote kaart. Je voortgang wordt automatisch bewaard.']] : [['Besturing', 'WASD of pijltjes: lopen · Shift: rennen · Spatie: springen · E: oppakken, praten, aan boord gaan.'], ['Besturing', 'Sleep met de muis om de camera te draaien, scroll om te zoomen. M: grote kaart. Je voortgang wordt automatisch bewaard.']]); }
+function toonHulp() { praat(mobiel ? [['Besturing', 'Sleep links op het scherm om te lopen (ver duwen = rennen) en rechts om de camera te draaien. Met ✋ pak je dingen op, praat je en ga je aan boord. Met 🔨 bouw je een huisje, haven en meer.'], ['Besturing', 'Tik op het kaartje rechtsboven voor de grote kaart. Je voortgang wordt automatisch bewaard.']] : [['Besturing', 'WASD of pijltjes: lopen · Shift: rennen · Spatie: springen · E: oppakken, praten, aan boord gaan · B: bouwen (R draait).'], ['Besturing', 'Sleep met de muis om de camera te draaien, scroll om te zoomen. M: grote kaart · T: chatten. Je voortgang wordt automatisch bewaard.']]); }
 
 // ---------- speler & camera ----------
 let animStaat = 0, spelerV = 0;
 let snelheid = new THREE.Vector3(), opGrond = true, loopFase = 0, kijkHoek = 0, inBoot = false, bootRicht = 0, bootSnelheid = 0, graven = 0, zwemt = false;
 const kijkRicht = () => inBoot ? bootRicht : kijkHoek;
-function zetSpelerOp(x, z) { speler.position.set(x, Math.max(hoogte(x, z), -0.9), z); snelheid.set(0, 0, 0); }
+function zetSpelerOp(x, z) { speler.position.set(x, Math.max(grondOp(x, z, 1e9), -0.9), z); snelheid.set(0, 0, 0); }
 
 function invoerVector() {
   let x = 0, y = 0;
@@ -653,14 +748,28 @@ function botsing(p) {
     const dx = p.x - b.x, dz = p.z - b.z, d = Math.hypot(dx, dz), r = b.r + 0.35;
     if (d < r && d > 0.0001) { p.x = b.x + dx / d * r; p.z = b.z + dz / d * r; }
   }
+  for (const r of rechthoeken) {
+    if (p.y > r.top) continue;
+    const dx = p.x - r.cx, dz = p.z - r.cz, hw = r.hw + 0.28, hl = r.hl + 0.28;
+    let lx = dx * r.c - dz * r.s, lz = dx * r.s + dz * r.c;
+    if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+      if (hw - Math.abs(lx) < hl - Math.abs(lz)) lx = Math.sign(lx || 1) * hw; else lz = Math.sign(lz || 1) * hl;
+      p.x = r.cx + lx * r.c + lz * r.s; p.z = r.cz - lx * r.s + lz * r.c;
+    }
+  }
 }
 
 function updateSpeler(dt, t) {
   if (inBoot) return updateBoot(dt, t);
+  if (zit) {
+    const iv = invoerVector();
+    if (Math.hypot(iv.x, iv.y) > 0.2 || springVraag) { const zz = zit; zit = null; springVraag = false; zetSpelerOp(zz.x + Math.sin(zz.r) * 0.95, zz.z + Math.cos(zz.r) * 0.95); }
+    else { speler.position.set(zit.x, zit.y, zit.z); speler.rotation.set(0, zit.r, 0); kijkHoek = zit.r; animeer(speler, 0, 0, 'zitten'); animStaat = 5; spelerV = 0; return; }
+  }
   const inv = inGesprek() || graven > 0 ? { x: 0, y: 0, ren: false } : invoerVector();
   const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw), rx = Math.cos(camYaw), rz = -Math.sin(camYaw);
   let mx = fx * inv.y + rx * inv.x, mz = fz * inv.y + rz * inv.x;
-  const grond = hoogte(speler.position.x, speler.position.z);
+  const grond = grondOp(speler.position.x, speler.position.z, speler.position.y);
   zwemt = grond < -1.05;
   const max = zwemt ? 3.2 : inv.ren ? 9 : 4.8, l = Math.hypot(mx, mz);
   const doel = new THREE.Vector3(mx * max, 0, mz * max);
@@ -671,9 +780,9 @@ function updateSpeler(dt, t) {
   const nieuw = speler.position.clone().addScaledVector(snelheid, dt);
   botsing(nieuw);
   // te diep water: stroming duwt terug
-  if (hoogte(nieuw.x, nieuw.z) < -8.5) { nieuw.x = speler.position.x; nieuw.z = speler.position.z; snelheid.multiplyScalar(-0.3); if (!S.boot) melding('Te diep en de stroming is te sterk. Je hebt een boot nodig!'); else melding('Te diep om te zwemmen. Pak je boot!'); }
+  if (grondOp(nieuw.x, nieuw.z, speler.position.y, 2.6) < -8.5) { nieuw.x = speler.position.x; nieuw.z = speler.position.z; snelheid.multiplyScalar(-0.3); if (!S.boot) melding('Te diep en de stroming is te sterk. Je hebt een boot nodig!'); else melding('Te diep om te zwemmen. Pak je boot!'); }
   speler.position.x = nieuw.x; speler.position.z = nieuw.z;
-  const g2 = hoogte(speler.position.x, speler.position.z);
+  const g2 = grondOp(speler.position.x, speler.position.z, speler.position.y, zwemt ? 2.6 : 0.65); // vanuit het water kun je op een steiger klimmen
   if (springVraag && opGrond && !zwemt) { snelheid.y = 7.5; opGrond = false; geluid.spring(); }
   springVraag = false;
   const wasZwem = zwemt; zwemt = g2 < -1.05;
@@ -699,6 +808,14 @@ function updateSpeler(dt, t) {
 
 function landInBuurt(p, maxR = 22) {
   let best = null;
+  for (const pl of platforms) { // eerst: een steiger in de buurt
+    if (!pl.steiger) continue;
+    const dx = p.x - pl.cx, dz = p.z - pl.cz;
+    const lx = klem(dx * pl.c - dz * pl.s, -pl.hw + 0.4, pl.hw - 0.4), lz = klem(dx * pl.s + dz * pl.c, -pl.hl + 0.4, pl.hl - 0.4);
+    const x = pl.cx + lx * pl.c + lz * pl.s, z = pl.cz - lx * pl.s + lz * pl.c, d = Math.hypot(x - p.x, z - p.z);
+    if (d < 9 && (!best || d < best.r)) best = { x, z, r: d, steiger: true };
+  }
+  if (best) return best;
   for (let r = 2.5; r <= maxR; r += 1) for (let a = 0; a < 6.28; a += 0.2) { const x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r, h = hoogte(x, z); if (h > 0.25 && h < 5 && helling(x, z) < 0.8) { if (!best || r < best.r) best = { x, z, r }; } if (best) return best; }
   return best;
 }
@@ -709,7 +826,7 @@ function updateBoot(dt, t) {
   bootRicht -= inv.x * dt * (0.5 + Math.min(Math.abs(bootSnelheid), 8) * 0.12) * Math.sign(bootSnelheid || 1);
   const nx = boot.position.x + Math.sin(bootRicht) * bootSnelheid * dt, nz = boot.position.z + Math.cos(bootRicht) * bootSnelheid * dt;
   const voor = { x: nx + Math.sin(bootRicht) * 2.5 * Math.sign(bootSnelheid || 1), z: nz + Math.cos(bootRicht) * 2.5 * Math.sign(bootSnelheid || 1) };
-  if (hoogte(voor.x, voor.z) < -0.5 && Math.hypot(nx - 60, nz - 40) < 650) { boot.position.x = nx; boot.position.z = nz; }
+  if (hoogte(voor.x, voor.z) < -0.5 && Math.hypot(nx - 60, nz - 40) < 650 && !platforms.some(pl => pl.steiger && (inRect(pl, voor.x, voor.z, 0.6) || inRect(pl, nx, nz, 1)))) { boot.position.x = nx; boot.position.z = nz; }
   else { if (Math.abs(bootSnelheid) > 3) { geluid.plons(); } bootSnelheid *= -0.2; }
   updateBootDrijven(t);
   boot.rotation.z += -inv.x * Math.min(bootSnelheid, 10) * 0.012;
@@ -730,7 +847,8 @@ function updateBootDrijven(t) {
 const camDoel = new THREE.Vector3(), camPos = new THREE.Vector3(), camRichting = new THREE.Vector3(), camRay = new THREE.Raycaster();
 function updateCamera(dt) {
   if (inBoot && Math.abs(bootSnelheid) > 1 && sleep.id === null) camYaw = hoekLerp(camYaw, bootRicht + Math.PI, 1 - Math.exp(-1.2 * dt));
-  camAfstand = lerp(camAfstand, inBoot ? Math.max(camDoelAfstand, 13) : camDoelAfstand, 1 - Math.exp(-5 * dt));
+  if (binnenHuis && sleep.id === null) camPitch = lerp(camPitch, Math.max(camPitch, 0.95), 1 - Math.exp(-3 * dt)); // binnen: van bovenaf in het huisje kijken
+  camAfstand = lerp(camAfstand, inBoot ? Math.max(camDoelAfstand, 13) : binnenHuis ? Math.min(camDoelAfstand, 7) : camDoelAfstand, 1 - Math.exp(-5 * dt));
   camDoel.lerp(new THREE.Vector3(speler.position.x, speler.position.y + (inBoot ? 2.2 : 1.6), speler.position.z), 1 - Math.exp(-14 * dt));
   const cp = Math.cos(camPitch);
   camPos.set(camDoel.x + Math.sin(camYaw) * cp * camAfstand, camDoel.y + Math.sin(camPitch) * camAfstand, camDoel.z + Math.cos(camYaw) * cp * camAfstand);
@@ -754,7 +872,8 @@ function zoekDoel() {
     if (nu - landCache.t > 250 || Math.hypot(boot.position.x - landCache.x, boot.position.z - landCache.z) > 1.5) landCache = { t: nu, x: boot.position.x, z: boot.position.z, land: landInBuurt(boot.position) };
     const land = landCache.land; return land ? { d: 0, tekst: 'Aan land gaan', doe: () => uitBoot(land) } : null;
   }
-  for (const it of items) { if (S.gepakt.includes(it.id)) continue; const d = p.distanceTo(it.obj.position); const r = it.soort === 'kist' ? 2.6 : 2.2; if (d < r) opties.push({ d, tekst: it.soort === 'kist' ? 'Kist openen' : it.soort === 'plank' ? 'Plank oppakken' : 'Schelp oppakken', doe: () => pakOp(it) }); }
+  for (const it of items) { if (S.gepakt.includes(it.id)) continue; const d = p.distanceTo(it.obj.position); const r = it.soort === 'kist' ? 2.6 : 2.2; if (d < r) opties.push({ d, tekst: it.soort === 'kist' ? 'Kist openen' : it.soort === 'plank' ? 'Plank oppakken' : it.soort === 'fles' ? 'Flessenpost oppakken' : 'Schelp oppakken', doe: () => pakOp(it) }); }
+  for (const gb of gebouwen.values()) for (const a of gb.actiesW) { const d = Math.hypot(p.x - a.x, p.z - a.z); if (d < a.r) opties.push({ d, tekst: a.tekst, doe: a.doe }); }
   const dj = p.distanceTo(joost.position); if (dj < 3.4) opties.push({ d: dj, tekst: 'Praat met Joost', doe: praatMetJoost });
   const db = Math.hypot(p.x - boot.position.x, p.z - boot.position.z);
   if (db < 7.5) opties.push({ d: db, tekst: S.boot ? 'Aan boord gaan' : 'Boot repareren', doe: S.boot ? inDeBoot : repareer });
@@ -763,7 +882,7 @@ function zoekDoel() {
   opties.sort((a, b) => a.d - b.d);
   return opties[0] || null;
 }
-function actie() { if (inGesprek()) return volgendeRegel(); if (graven > 0) return; landCache.t = 0; huidigDoel = zoekDoel(); if (huidigDoel) huidigDoel.doe(); }
+function actie() { if (inGesprek()) return volgendeRegel(); if (bouwModus) return bouwActie(); if (graven > 0) return; landCache.t = 0; huidigDoel = zoekDoel(); if (huidigDoel) huidigDoel.doe(); }
 const vliegers = [];
 function pakOp(it) {
   S.gepakt.push(it.id); it.gloed.visible = false;
@@ -774,10 +893,16 @@ function pakOp(it) {
     melding('🪢 Touw en 🗺️ schatkaart gevonden');
   } else {
     vliegers.push({ obj: it.obj, t: 0 });
-    if (it.soort === 'plank') { geluid.pak(); melding(`🪵 Plank gevonden (${telPlanken()}/3)`); if (telPlanken() === 3) setTimeout(() => melding('Alle planken verzameld!'), 700); }
+    if (it.soort === 'fles') leesFles(it);
+    else if (it.soort === 'plank') { geluid.pak(); melding(`🪵 Plank gevonden (${telPlanken()}/3)`); if (telPlanken() === 3) setTimeout(() => melding('Alle planken verzameld!'), 700); }
     else { geluid.schelp(); const n = telSchelpen(); melding(`🐚 Schelp ${n}/${totaalSchelpen}`); if (n === 8 && !S.zeil && S.fase > 0) setTimeout(() => melding('8 schelpen! Breng ze naar Joost.'), 700); if (n === totaalSchelpen) setTimeout(() => { melding('Alle schelpen gevonden! 🎉'); geluid.klaar(); }, 800); }
   }
   werkUI(); bewaar();
+}
+function leesFles(it) {
+  geluid.kist(); const n = telFlessen();
+  melding(`🍾 Flessenpost ${n}/${totaalFlessen}`);
+  praat([['Flessenpost', FLESTEKSTEN[+it.id.slice(4)] || '…']], () => { if (n === totaalFlessen) { melding('🍾 Alle flessenpost gevonden!'); geluid.klaar(); } });
 }
 function praatMetJoost() {
   const sc = telSchelpen();
@@ -811,7 +936,7 @@ function repareer() {
   });
 }
 function inDeBoot() { inBoot = true; S.inBoot = true; bootSnelheid = 0; melding(mobiel ? 'Duw de stok vooruit om te varen' : 'W/S: gas · A/D: sturen · E: aan land'); bewaar(); }
-function uitBoot(land) { melding('Je waadt aan land'); inBoot = false; S.inBoot = false; zetSpelerOp(land.x, land.z); speler.rotation.set(0, kijkHoek, 0); bootSnelheid = 0; if (golfGain) golfGain.gain.value = 0.15; bewaar(); }
+function uitBoot(land) { melding(land.steiger ? '⚓ Aangelegd aan de steiger' : 'Je waadt aan land'); inBoot = false; S.inBoot = false; zetSpelerOp(land.x, land.z); speler.rotation.set(0, kijkHoek, 0); bootSnelheid = 0; if (golfGain) golfGain.gain.value = 0.15; bewaar(); }
 function graaf() {
   graven = 2.2; geluid.hamer();
   zandDeeltjes(2.2);
@@ -863,6 +988,8 @@ function updateDag(dt) {
   bundelMat.opacity = nacht * 0.13; lampLicht.intensity = nacht * 60;
   vuurtoren.children[7].material.emissiveIntensity = 0.2 + nacht * 3;
   huis.userData.raam.material.emissiveIntensity = nacht * 2.5;
+  raamMat.emissiveIntensity = nacht * 2.2; lampMat.emissiveIntensity = 0.3 + nacht * 3;
+  for (const s of nachtGloed) s.material.opacity = s.userData.altijd ? 0.35 + nacht * 0.65 : nacht * 0.9;
   const uur = (S.tijd * 24 + 24) % 24; $('klok').textContent = `${hoog > 0 ? '☀️' : '🌙'} ${String(Math.floor(uur)).padStart(2, '0')}:${String(Math.floor(uur % 1 * 60)).padStart(2, '0')}`;
 }
 
@@ -928,7 +1055,8 @@ function updateAnderen(dt, t) {
       animeer(o.pop, 0, 0, 'zitten');
     } else {
       o.boot.visible = false; o.bootGezien = false;
-      animeer(o.pop, o.fase, klem(v / 4.8, 0, 1), d.a === 1 ? 'zwemmen' : d.a === 2 ? 'lucht' : d.a === 4 ? 'graven' : 'lopen');
+      if (d.a === 5) animeer(o.pop, 0, 0, 'zitten');
+      else animeer(o.pop, o.fase, klem(v / 4.8, 0, 1), d.a === 1 ? 'zwemmen' : d.a === 2 ? 'lucht' : d.a === 4 ? 'graven' : 'lopen');
     }
     const ballon = o.pop.userData.ballon; if (ballon) ballon.visible = t < o.pop.userData.ballonTot;
   }
@@ -963,6 +1091,285 @@ function opChat(m) {
   piep([660, 880], 'sine', 0.06, 0.08);
 }
 
+// ---------- bouwen ----------
+const platforms = [], rechthoeken = []; // beloopbare vlakken en muren (rechthoeken in de wereld)
+const gebouwen = new Map(); // id -> gebouw
+let binnenHuis = false, zit = null, bouwModus = null, bouwOnline = false, ontdekTimer = 1;
+const vlaggen = [], bouwVlammen = [], nachtGloed = [];
+const raamMat = new THREE.MeshStandardMaterial({ color: 0x9fd3e6, emissive: 0xffc860, emissiveIntensity: 0, roughness: 0.3 });
+const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff1c0, emissive: 0xffd27a, emissiveIntensity: 0.3 });
+const ghostOk = new THREE.MeshBasicMaterial({ color: 0x5fe08a, transparent: true, opacity: 0.45, depthWrite: false });
+const ghostFout = new THREE.MeshBasicMaterial({ color: 0xff5a4a, transparent: true, opacity: 0.45, depthWrite: false });
+const mijnUid = () => gebruiker?.uid || 'lokaal';
+function inRect(r, x, z, marge = 0) { const dx = x - r.cx, dz = z - r.cz; return Math.abs(dx * r.c - dz * r.s) <= r.hw + marge && Math.abs(dx * r.s + dz * r.c) <= r.hl + marge; }
+function grondOp(x, z, y, klim = 0.65) { let g = hoogte(x, z); for (const p of platforms) if (p.y > g && p.y <= y + klim && inRect(p, x, z)) g = p.y; return g; }
+function bordje(tekst, breedte = 1.8) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 112; const g = c.getContext('2d');
+  g.fillStyle = '#6b4a2b'; g.fillRect(0, 0, 512, 112); g.strokeStyle = '#3d2814'; g.lineWidth = 10; g.strokeRect(5, 5, 502, 102);
+  let f = 52; g.font = `600 ${f}px Georgia,serif`; while (g.measureText(tekst).width > 470 && f > 20) { f -= 2; g.font = `600 ${f}px Georgia,serif`; }
+  g.fillStyle = '#f6e7c4'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(tekst, 256, 60);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.PlaneGeometry(breedte, breedte * 112 / 512), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }));
+}
+const eigenKleur = d => new THREE.Color().setHSL((kleurVan(d.uid || 'x') % 360) / 360, 0.55, 0.45).getHex();
+function nieuwB() { return { groep: new THREE.Group(), rects: [], cirkels: [], plats: [], acties: [], camDelen: [], gloeiers: [], vlaggen: [], vlammen: [], dak: null }; }
+function voegToe(B, m, cam = false) { B.groep.add(m); if (cam) B.camDelen.push(m); return m; }
+function lampGloed(groep, x, y, z, schaal = 1.6) { const s = gloed(schaal); s.position.set(x, y, z); s.material.opacity = 0; groep.add(s); return s; }
+
+function maakHuis(d, ghost) {
+  const B = nieuwB(), g = B.groep, H = 2.8, F = 0.12, eigen = eigenKleur(d);
+  const muur = M(0xeadfc6), hout = M(0x9b7448), steen = M(0x9c9488), kozijn = M(eigen);
+  voegToe(B, mesh(new THREE.BoxGeometry(6.4, 3, 5.4), steen, 0, -1.49, 0));
+  voegToe(B, mesh(new THREE.BoxGeometry(6, F, 5), hout, 0, F / 2, 0));
+  B.plats.push({ lx: 0, lz: 0, hw: 3, hl: 2.5, y: F });
+  for (const [w, l, x, z] of [[6, 0.2, 0, -2.4], [0.2, 5, 2.9, 0], [0.2, 5, -2.9, 0], [2.4, 0.2, -1.8, 2.4], [2.4, 0.2, 1.8, 2.4]]) {
+    voegToe(B, mesh(new THREE.BoxGeometry(w, H, l), muur, x, F + H / 2, z), true); B.rects.push({ lx: x, lz: z, hw: w / 2, hl: l / 2, top: 3 });
+  }
+  voegToe(B, mesh(new THREE.BoxGeometry(1.2, 0.7, 0.2), muur, 0, F + H - 0.35, 2.4), true);
+  for (const [x, z, ry] of [[2.96, 0, Math.PI / 2], [-2.96, 0, Math.PI / 2], [-1.5, -2.46, 0], [1.5, -2.46, 0]]) {
+    const r = mesh(new THREE.BoxGeometry(1, 0.8, 0.06), raamMat, x, 1.7, z, false); r.rotation.y = ry; g.add(r);
+    for (const k of [-1, 1]) { const l = mesh(new THREE.BoxGeometry(0.42, 0.85, 0.05), kozijn, ry ? x + Math.sign(x) * 0.03 : x + k * 0.75, 1.7, ry ? z + k * 0.75 : z + Math.sign(z) * 0.03, false); l.rotation.y = ry; g.add(l); }
+  }
+  const scharnier = new THREE.Group(); scharnier.position.set(-0.6, F, 2.5); scharnier.rotation.y = -1.25; g.add(scharnier);
+  scharnier.add(mesh(new THREE.BoxGeometry(1.15, 2.05, 0.07), kozijn, 0.58, 1.03, 0));
+  const dg = new THREE.CylinderGeometry(3.6, 3.6, 6.9, 3, 1); dg.rotateX(-Math.PI / 2); dg.rotateY(Math.PI / 2);
+  const dak = new THREE.Group(), dm = mesh(dg, M(0x8a3b2a, { flatShading: true })); dm.scale.set(1, 0.6, 0.95); dak.add(dm);
+  dak.add(mesh(new THREE.BoxGeometry(0.55, 1.4, 0.55), M(0x7d7468), 1.6, 1.3, -0.9));
+  dak.position.y = F + H + 1.08; g.add(dak); B.dak = dak;
+  // binnen: bed, tafel met lamp, krukjes, kleed
+  voegToe(B, mesh(new THREE.BoxGeometry(1.2, 0.4, 2.1), hout, -1.9, F + 0.2, -1.3));
+  voegToe(B, mesh(new THREE.BoxGeometry(1.1, 0.16, 2.0), M(0xf4f1ea), -1.9, F + 0.48, -1.3));
+  voegToe(B, mesh(new THREE.BoxGeometry(1.14, 0.18, 1.25), kozijn, -1.9, F + 0.52, -0.95));
+  voegToe(B, mesh(new THREE.BoxGeometry(0.8, 0.14, 0.4), M(0xffffff), -1.9, F + 0.62, -2.05));
+  B.rects.push({ lx: -1.9, lz: -1.3, hw: 0.6, hl: 1.05, top: 0.9 });
+  B.acties.push({ lx: -1.9, lz: 0.1, r: 1.7, tekst: 'Slapen', doe: () => slapen() });
+  voegToe(B, mesh(new THREE.BoxGeometry(1.4, 0.08, 0.9), hout, 1.6, F + 0.8, -1.4));
+  for (const [x, z] of [[-0.6, -0.36], [0.6, -0.36], [-0.6, 0.36], [0.6, 0.36]]) voegToe(B, mesh(new THREE.BoxGeometry(0.08, 0.8, 0.08), hout, 1.6 + x, F + 0.4, -1.4 + z));
+  B.rects.push({ lx: 1.6, lz: -1.4, hw: 0.7, hl: 0.45, top: 1 });
+  voegToe(B, mesh(new THREE.CylinderGeometry(0.1, 0.14, 0.3, 8), M(0x6b5a3a), 1.9, F + 0.99, -1.5));
+  voegToe(B, mesh(new THREE.SphereGeometry(0.16, 10, 8), lampMat, 1.9, F + 1.25, -1.5, false));
+  if (!ghost) B.gloeiers.push(lampGloed(g, 1.9, F + 1.25, -1.5, 1.4));
+  for (const z of [-0.65, -2.15]) voegToe(B, mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.5, 10), hout, 1.6, F + 0.25, z));
+  voegToe(B, mesh(new THREE.BoxGeometry(2.2, 0.02, 1.4), M(new THREE.Color(eigen).lerp(new THREE.Color(0xffffff), 0.5).getHex()), 0, F + 0.01, 0.7, false));
+  if (!ghost) {
+    const b = bordje(`Huis van ${d.naam || 'iemand'}`, 1.5); b.position.set(0, F + H - 0.35, 2.52); g.add(b);
+    // traptreden naar de deur als de grond daar lager ligt
+    const c = Math.cos(d.r), s = Math.sin(d.r), hd = hoogte(d.x + 3 * s, d.z + 3 * c), verschil = d.y + F - hd;
+    if (verschil > 0.3) {
+      const n = Math.ceil(verschil / 0.42);
+      for (let i = 1; i <= n; i++) {
+        const top = F - verschil * i / (n + 1), lz = 2.75 + (i - 1) * 0.5, hoog = top + verschil + 0.6;
+        voegToe(B, mesh(new THREE.BoxGeometry(1.5, hoog, 0.5), steen, 0, top - hoog / 2, lz));
+        B.plats.push({ lx: 0, lz, hw: 0.75, hl: 0.25, y: top });
+      }
+    }
+  }
+  return B;
+}
+function maakSteiger(d, ghost) {
+  const B = nieuwB(), g = B.groep, h1 = M(0x9b7448), h2 = M(0x8a6339), paal = M(0x5e4630), donker = M(0x2f3a40);
+  for (let i = 0; i < 16; i++) voegToe(B, mesh(new THREE.BoxGeometry(3, 0.14, 0.94), i % 2 ? h1 : h2, 0, -0.07, -1.5 + i));
+  for (let j = 0; j < 3; j++) voegToe(B, mesh(new THREE.BoxGeometry(8, 0.14, 0.94), j % 2 ? h2 : h1, 0, -0.07, 14.5 + j));
+  B.plats.push({ lx: 0, lz: 6, hw: 1.5, hl: 8, y: 0, steiger: true }, { lx: 0, lz: 15.5, hw: 4, hl: 1.5, y: 0, steiger: true });
+  for (const [x, z] of [[-1.5, 0], [1.5, 0], [-1.5, 4], [1.5, 4], [-1.5, 8], [1.5, 8], [-1.5, 12], [1.5, 12], [-4, 14.1], [4, 14.1], [-4, 16.9], [4, 16.9], [-1.5, 16.9], [1.5, 16.9]])
+    voegToe(B, mesh(new THREE.CylinderGeometry(0.15, 0.17, 9, 7), paal, x, -4.25, z));
+  for (const x of [-3.2, -1.1, 1.1, 3.2]) { voegToe(B, mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.45, 10), donker, x, 0.22, 16.6)); voegToe(B, mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.08, 10), donker, x, 0.47, 16.6)); B.cirkels.push({ lx: x, lz: 16.6, r: 0.25 }); }
+  voegToe(B, mesh(new THREE.CylinderGeometry(0.07, 0.09, 3, 8), donker, 3.6, 1.5, 14.3)); voegToe(B, mesh(new THREE.BoxGeometry(0.34, 0.45, 0.34), lampMat, 3.6, 3.15, 14.3, false)); voegToe(B, mesh(new THREE.ConeGeometry(0.3, 0.25, 4), donker, 3.6, 3.5, 14.3));
+  B.cirkels.push({ lx: 3.6, lz: 14.3, r: 0.2 });
+  if (!ghost) B.gloeiers.push(lampGloed(g, 3.6, 3.15, 14.3, 2.6));
+  voegToe(B, mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.6, 6), paal, -3.6, 0.8, 14.3)); B.cirkels.push({ lx: -3.6, lz: 14.3, r: 0.2 });
+  voegToe(B, mesh(new THREE.TorusGeometry(0.34, 0.1, 8, 16), M(0xf26a1b), -3.6, 1.2, 14.4));
+  for (const x of [-0.35, 0.35]) voegToe(B, mesh(new THREE.BoxGeometry(0.07, 2.4, 0.07), donker, x, -0.95, 17.05));
+  for (let i = 0; i < 5; i++) voegToe(B, mesh(new THREE.BoxGeometry(0.7, 0.05, 0.05), donker, 0, -0.1 - i * 0.45, 17.05));
+  if (!ghost) { voegToe(B, mesh(new THREE.BoxGeometry(0.1, 1.3, 0.1), paal, 2.3, 0.45, -1.25)); const b = bordje(`Haven van ${d.naam || 'iemand'}`, 1.6); b.position.set(2.3, 1.15, -1.31); b.rotation.y = Math.PI; g.add(b); }
+  return B;
+}
+function maakHek() { const B = nieuwB(), h = M(0xd9c7a0); for (const x of [-1.5, 0, 1.5]) voegToe(B, mesh(new THREE.BoxGeometry(0.13, 1.15, 0.13), h, x, 0.45, 0)); for (const y of [0.45, 0.85]) voegToe(B, mesh(new THREE.BoxGeometry(3.1, 0.09, 0.05), h, 0, y, 0)); B.rects.push({ lx: 0, lz: 0, hw: 1.55, hl: 0.07, top: 1.2 }); return B; }
+function maakLantaarn(d, ghost) { const B = nieuwB(), donker = M(0x2f3a40); voegToe(B, mesh(new THREE.CylinderGeometry(0.07, 0.1, 2.7, 8), donker, 0, 1.35, 0)); voegToe(B, mesh(new THREE.BoxGeometry(0.32, 0.42, 0.32), lampMat, 0, 2.85, 0, false)); voegToe(B, mesh(new THREE.ConeGeometry(0.3, 0.25, 4), donker, 0, 3.18, 0)); B.cirkels.push({ lx: 0, lz: 0, r: 0.2 }); if (!ghost) B.gloeiers.push(lampGloed(B.groep, 0, 2.85, 0, 2.6)); return B; }
+function maakBankje() {
+  const B = nieuwB(), h = M(0x8a6339), ij = M(0x2f3a40);
+  voegToe(B, mesh(new THREE.BoxGeometry(1.6, 0.08, 0.45), h, 0, 0.47, 0)); voegToe(B, mesh(new THREE.BoxGeometry(1.6, 0.36, 0.06), h, 0, 0.78, -0.22));
+  for (const x of [-0.7, 0.7]) voegToe(B, mesh(new THREE.BoxGeometry(0.07, 0.47, 0.45), ij, x, 0.23, 0));
+  B.rects.push({ lx: 0, lz: 0, hw: 0.8, hl: 0.25, top: 0.6 });
+  B.acties.push({ lx: 0, lz: 0.7, r: 1.6, tekst: 'Zitten', doe: (w, gb) => gaZitten(gb.d.x, gb.d.z, gb.d.r, gb.d.y - 0.25) });
+  return B;
+}
+function maakKampvuur(d, ghost) {
+  const B = nieuwB(), g = B.groep;
+  for (let i = 0; i < 4; i++) { const l = mesh(new THREE.CylinderGeometry(0.11, 0.11, 1.2, 6), M(0x5b3a1e)); l.rotation.z = Math.PI / 2; l.rotation.y = i * Math.PI / 4; l.position.y = 0.14; g.add(l); }
+  for (let i = 0; i < 8; i++) { const a = i / 8 * 6.28; g.add(mesh(new THREE.DodecahedronGeometry(0.2, 0), M(0x888888), Math.cos(a) * 0.75, 0.1, Math.sin(a) * 0.75)); }
+  for (const [s, k] of [[0.4, 0xff6a1a], [0.26, 0xffc23a]]) { const v = new THREE.Mesh(new THREE.ConeGeometry(s, s * 3, 7), new THREE.MeshBasicMaterial({ color: k, transparent: true, opacity: 0.9 })); v.position.y = s * 1.5 + 0.1; g.add(v); B.vlammen.push(v); }
+  if (!ghost) { const s = lampGloed(g, 0, 0.8, 0, 3); s.userData.altijd = true; B.gloeiers.push(s); }
+  B.cirkels.push({ lx: 0, lz: 0, r: 0.8 }); return B;
+}
+function maakVlag(d) {
+  const B = nieuwB(), g = B.groep;
+  voegToe(B, mesh(new THREE.CylinderGeometry(0.05, 0.08, 6, 8), M(0xe8e8e8), 0, 3, 0));
+  voegToe(B, mesh(new THREE.SphereGeometry(0.1, 8, 6), M(0xd6a84a, { metalness: 0.6, roughness: 0.4 }), 0, 6.05, 0));
+  const fg = new THREE.PlaneGeometry(1.6, 1, 8, 1); fg.translate(0.8, 0, 0);
+  const v = mesh(fg, new THREE.MeshStandardMaterial({ color: eigenKleur(d), side: THREE.DoubleSide, roughness: 0.9 }), 0.05, 5.4, 0); g.add(v); B.vlaggen.push(v);
+  B.cirkels.push({ lx: 0, lz: 0, r: 0.2 }); return B;
+}
+let palmGedeeld = null;
+function maakPalm() { const B = nieuwB(), m = new THREE.Mesh(palmGedeeld ||= palmGeo(), boomMat); m.castShadow = m.receiveShadow = true; m.position.y = -0.15; voegToe(B, m, true); B.cirkels.push({ lx: 0, lz: 0, r: 0.45 }); return B; }
+function maakBloemen(d) {
+  const B = nieuwB(), g = B.groep, kl = [0xffffff, 0xffd84a, 0xe9579b, 0x9b7ff0, 0xff7a3d, 0xff4040];
+  voegToe(B, mesh(new THREE.BoxGeometry(2, 0.3, 1.2), M(0x6b4a2b), 0, 0.05, 0)); voegToe(B, mesh(new THREE.BoxGeometry(1.8, 0.06, 1.0), M(0x4a3020), 0, 0.2, 0));
+  let h = kleurVan((d.uid || '') + d.x + d.z);
+  for (let i = 0; i < 18; i++) { h = (Math.imul(h, 1103515245) + 12345) >>> 0; const x = -0.8 + (i % 6) * 0.32, z = -0.35 + Math.floor(i / 6) * 0.35; g.add(mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.3, 4), M(0x3f8f3a), x, 0.38, z, false)); g.add(mesh(new THREE.IcosahedronGeometry(0.09, 0), M(kl[(h >>> 8) % kl.length]), x, 0.55, z, false)); }
+  B.rects.push({ lx: 0, lz: 0, hw: 1, hl: 0.6, top: 0.4 }); return B;
+}
+const BOUW = {
+  huis: { naam: 'Huisje', icoon: '🏠', uitleg: 'Met bed (slaap de nacht door), tafel en lamp', maak: maakHuis, afstand: 6.5, draai: Math.PI, voet: { hw: 3.2, hl: 2.7 }, maxVerschil: 1.5 },
+  steiger: { naam: 'Haven', icoon: '⚓', uitleg: 'T-steiger met bolders, lantaarn en ladder. Ga aan de waterkant staan en kijk naar zee', maak: maakSteiger, afstand: 3, draai: 0, kust: true, voet: { hw: 4, hl: 9.6, lz: 7.5 } },
+  hek: { naam: 'Hek', icoon: '🚧', uitleg: 'Een stuk hek van 3 meter', maak: maakHek, afstand: 2.5, draai: 0, voet: { hw: 1.6, hl: 0.2 }, maxVerschil: 1.2 },
+  lantaarn: { naam: 'Lantaarn', icoon: '🏮', uitleg: 'Brandt als het donker is', maak: maakLantaarn, afstand: 2, draai: 0, voet: { hw: 0.3, hl: 0.3 } },
+  bankje: { naam: 'Bankje', icoon: '🪑', uitleg: 'Even zitten en uitkijken over zee', maak: maakBankje, afstand: 2.5, draai: 0, voet: { hw: 0.9, hl: 0.4 } },
+  kampvuur: { naam: 'Kampvuur', icoon: '🔥', uitleg: "Gezellig, vooral 's nachts", maak: maakKampvuur, afstand: 2.5, draai: 0, voet: { hw: 0.9, hl: 0.9 } },
+  vlag: { naam: 'Vlaggenmast', icoon: '🚩', uitleg: 'Met een vlag in jouw kleur', maak: maakVlag, afstand: 2.5, draai: 0, voet: { hw: 0.3, hl: 0.3 } },
+  palm: { naam: 'Palmboom', icoon: '🌴', uitleg: 'Plant je eigen palm', maak: maakPalm, afstand: 2.5, draai: 0, voet: { hw: 0.5, hl: 0.5 } },
+  bloemen: { naam: 'Bloemperk', icoon: '🌷', uitleg: 'Een bak vol bloemen', maak: maakBloemen, afstand: 2.5, draai: 0, voet: { hw: 1, hl: 0.6 } },
+};
+function voetRect(soort, x, z, r) { const v = BOUW[soort].voet, c = Math.cos(r), s = Math.sin(r), lz = v.lz || 0; return { cx: x + lz * s, cz: z + lz * c, c, s, hw: v.hw, hl: v.hl }; }
+function overlapt(a, b) { // scheidende-assentest voor twee gedraaide rechthoeken
+  const dx = b.cx - a.cx, dz = b.cz - a.cz;
+  for (const [ux, uz] of [[a.c, -a.s], [a.s, a.c], [b.c, -b.s], [b.s, b.c]]) {
+    const ra = a.hw * Math.abs(a.c * ux - a.s * uz) + a.hl * Math.abs(a.s * ux + a.c * uz), rb = b.hw * Math.abs(b.c * ux - b.s * uz) + b.hl * Math.abs(b.s * ux + b.c * uz);
+    if (Math.abs(dx * ux + dz * uz) > ra + rb) return false;
+  }
+  return true;
+}
+function controleer(soort, x, z, r) {
+  const T = BOUW[soort], c = Math.cos(r), s = Math.sin(r), v = T.voet, vlz = v.lz || 0;
+  const W = (lx, lz) => ({ x: x + lx * c + lz * s, z: z - lx * s + lz * c });
+  const vr = voetRect(soort, x, z, r);
+  for (const g of gebouwen.values()) if (overlapt(vr, g.voetW)) return { ok: false, reden: `Daar staat al iets: ${BOUW[g.d.s].naam.toLowerCase()}` };
+  for (const b of botsers) if (!b.eigen && inRect(vr, b.x, b.z, b.r)) return { ok: false, reden: 'Er staat een boom, steen of gebouw in de weg' };
+  if (T.kust) {
+    const land = W(0, -1), mid = W(0, 7), eind = W(0, 15.5), hl = hoogte(land.x, land.z);
+    if (hl < -0.5) return { ok: false, reden: 'Begin de haven op de kant: loop naar de waterlijn en kijk naar zee' };
+    if (hl > 1.8) return { ok: false, reden: 'Te hoog: ga dichter bij het water staan' };
+    if (hoogte(mid.x, mid.z) > 0.3 || hoogte(eind.x, eind.z) > -1.4) return { ok: false, reden: 'Te ondiep: kijk recht naar open water' };
+    for (const lx of [-3.5, 3.5]) { const p = W(lx, 15.5); if (hoogte(p.x, p.z) > -0.5) return { ok: false, reden: 'De kop van de steiger komt op het land' }; }
+    return { ok: true, y: 0.9 };
+  }
+  let min = 1e9, max = -1e9;
+  for (let i = -1; i <= 1; i += 0.5) for (let j = -1; j <= 1; j += 0.5) { const p = W(i * v.hw, vlz + j * v.hl), h = hoogte(p.x, p.z); min = Math.min(min, h); max = Math.max(max, h); }
+  if (min < 0.35) return { ok: false, reden: 'Te dicht bij het water' };
+  if (max - min > (T.maxVerschil || 1.0)) return { ok: false, reden: 'Te steil om hier te bouwen' };
+  return { ok: true, y: soort === 'huis' ? max + 0.05 : hoogte(x, z) };
+}
+function plaatsGebouw(id, d) {
+  if (!d || gebouwen.has(id) || !BOUW[d.s] || typeof d.x !== 'number' || typeof d.z !== 'number') return;
+  d.r = +d.r || 0; d.y = +d.y || 0;
+  const b = BOUW[d.s].maak(d, false), c = Math.cos(d.r), s = Math.sin(d.r);
+  b.groep.position.set(d.x, d.y, d.z); b.groep.rotation.y = d.r; scene.add(b.groep);
+  const W = (lx, lz) => ({ x: d.x + lx * c + lz * s, z: d.z - lx * s + lz * c });
+  const g = { id, d, ...b, voetW: voetRect(d.s, d.x, d.z, d.r), rectsW: [], platsW: [], cirkelsW: [], actiesW: [] };
+  for (const r of b.rects) { const w = W(r.lx, r.lz), R = { cx: w.x, cz: w.z, c, s, hw: r.hw, hl: r.hl, top: d.y + (r.top ?? 3) }; rechthoeken.push(R); g.rectsW.push(R); }
+  for (const p of b.plats) { const w = W(p.lx, p.lz), P = { cx: w.x, cz: w.z, c, s, hw: p.hw, hl: p.hl, y: d.y + p.y, steiger: !!p.steiger }; platforms.push(P); g.platsW.push(P); }
+  for (const k of b.cirkels) { const w = W(k.lx, k.lz), C = { x: w.x, z: w.z, r: k.r, eigen: true }; botsers.push(C); g.cirkelsW.push(C); }
+  for (const a of b.acties) { const w = W(a.lx, a.lz); g.actiesW.push({ x: w.x, z: w.z, r: a.r, tekst: a.tekst, doe: () => a.doe(w, g) }); }
+  camObstakels.push(...b.camDelen); nachtGloed.push(...b.gloeiers); vlaggen.push(...b.vlaggen); bouwVlammen.push(...b.vlammen);
+  gebouwen.set(id, g);
+}
+const haalWeg = (lijst, weg) => { for (const x of weg) { const i = lijst.indexOf(x); if (i >= 0) lijst.splice(i, 1); } };
+function verwijderGebouw(id) {
+  const g = gebouwen.get(id); if (!g) return;
+  scene.remove(g.groep);
+  haalWeg(rechthoeken, g.rectsW); haalWeg(platforms, g.platsW); haalWeg(botsers, g.cirkelsW); haalWeg(camObstakels, g.camDelen); haalWeg(nachtGloed, g.gloeiers); haalWeg(vlaggen, g.vlaggen); haalWeg(bouwVlammen, g.vlammen);
+  gebouwen.delete(id); zit = null;
+}
+const bouwSleutel = () => 'zoutvoet-bouw' + (gebruiker ? '-' + gebruiker.uid : '');
+function bewaarLokaal() { try { localStorage.setItem(bouwSleutel(), JSON.stringify([...gebouwen].filter(([id]) => id.startsWith('l')).map(([id, g]) => [id, g.d]))); } catch { } }
+function laadLokaleBouw() { try { for (const [id, d] of JSON.parse(localStorage.getItem(bouwSleutel()) || '[]')) plaatsGebouw(id, d); } catch { } }
+function startBouw() {
+  bouwOnline = chatActief && online.luisterBouw((id, d) => plaatsGebouw(id, d), id => verwijderGebouw(id), () => {
+    bouwOnline = false; melding('Samen bouwen lukt nog niet (databaseregels). Wat je bouwt, zie je nu alleen zelf.'); laadLokaleBouw();
+  });
+  if (!bouwOnline) laadLokaleBouw();
+}
+// bouwmenu en plaatsen
+$('bouwlijst').innerHTML = Object.entries(BOUW).map(([k, b]) => `<button class="bouwkaart" data-s="${k}"><b>${b.icoon}</b><span>${b.naam}</span><small>${b.uitleg}</small></button>`).join('')
+  + '<button class="bouwkaart" data-s="afbreken"><b>🧹</b><span>Afbreken</span><small>Haal iets weg dat jij gebouwd hebt</small></button>';
+$('bouwlijst').addEventListener('click', e => { const k = e.target.closest('[data-s]')?.dataset.s; if (k) startBouwModus(k); });
+function openBouwmenu() { if (inBoot) { melding('Bouwen kan alleen op het land'); return; } stopBouwModus(); $('bouwmenu').style.display = 'block'; }
+function sluitBouwmenu() { $('bouwmenu').style.display = 'none'; canvas.focus(); }
+function startBouwModus(k) {
+  stopBouwModus(); sluitBouwmenu();
+  if (k === 'afbreken') bouwModus = { afbreken: true, doel: null };
+  else {
+    const b = BOUW[k].maak({ s: k, x: 0, z: 0, r: 0, y: 0, uid: mijnUid(), naam: mijnNaam }, true);
+    b.groep.traverse(o => { if (o.isMesh) { o.material = ghostOk; o.castShadow = o.receiveShadow = false; } });
+    b.groep.userData.mat = ghostOk; scene.add(b.groep);
+    bouwModus = { soort: k, extra: BOUW[k].draai, ghost: b.groep, res: null };
+  }
+  $('bouwbalk').style.display = 'flex';
+  $('bb-links').style.display = $('bb-rechts').style.display = bouwModus.afbreken ? 'none' : '';
+  $('bb-ok').textContent = bouwModus.afbreken ? '🧹 Afbreken' : '✔ Plaatsen';
+}
+function stopBouwModus() { if (!bouwModus) return; if (bouwModus.ghost) scene.remove(bouwModus.ghost); if (bouwModus.doel) bouwModus.doel.groep.visible = true; bouwModus = null; $('bouwbalk').style.display = 'none'; }
+function updateBouw(t) {
+  if (!bouwModus) return;
+  if (inBoot) { stopBouwModus(); return; }
+  if (bouwModus.afbreken) {
+    let best = null, bd = 6;
+    for (const g of gebouwen.values()) { if (g.d.uid !== mijnUid()) continue; const v = g.voetW, d = Math.max(0, Math.hypot(v.cx - speler.position.x, v.cz - speler.position.z) - Math.min(v.hw, v.hl)); if (d < bd) { bd = d; best = g; } }
+    if (bouwModus.doel && bouwModus.doel !== best) bouwModus.doel.groep.visible = true;
+    bouwModus.doel = best;
+    if (best) best.groep.visible = Math.sin(t * 12) > -0.4;
+    $('bouwtekst').textContent = best ? `${BOUW[best.d.s].icoon} ${BOUW[best.d.s].naam} afbreken?` : 'Loop naar iets dat jij gebouwd hebt';
+    $('bb-ok').disabled = !best; return;
+  }
+  const T = BOUW[bouwModus.soort], r = kijkHoek + bouwModus.extra;
+  const x = speler.position.x + Math.sin(kijkHoek) * T.afstand, z = speler.position.z + Math.cos(kijkHoek) * T.afstand;
+  const res = controleer(bouwModus.soort, x, z, r);
+  bouwModus.res = { ...res, x, z, r };
+  const gh = bouwModus.ghost; gh.position.set(x, res.ok ? res.y : T.kust ? 0.9 : Math.max(hoogte(x, z), 0), z); gh.rotation.y = r;
+  const mat = res.ok ? ghostOk : ghostFout;
+  if (gh.userData.mat !== mat) { gh.traverse(o => { if (o.isMesh) o.material = mat; }); gh.userData.mat = mat; }
+  $('bouwtekst').textContent = res.ok ? `${T.icoon} ${T.naam}: ${mobiel ? '✔' : 'E'} om te bouwen, ${mobiel ? '⟲ ⟳' : 'R'} om te draaien` : `${T.icoon} ${res.reden}`;
+  $('bb-ok').disabled = !res.ok;
+}
+function bouwActie() {
+  if (!bouwModus) return;
+  if (bouwModus.afbreken) {
+    const g = bouwModus.doel; if (!g) return;
+    bouwModus.doel = null; g.groep.visible = true;
+    if (g.id.startsWith('l')) { verwijderGebouw(g.id); bewaarLokaal(); } else online.bouwWeg(g.id);
+    geluid.hamer(); melding(`🧹 ${BOUW[g.d.s].naam} afgebroken`); return;
+  }
+  const res = bouwModus.res; if (!res || !res.ok) { geluid.plons(); return; }
+  if ([...gebouwen.values()].filter(g => g.d.uid === mijnUid()).length >= 150) { melding('Je hebt het maximum van 150 bouwwerken bereikt'); return; }
+  const r2 = v => Math.round(v * 100) / 100;
+  const d = { s: bouwModus.soort, x: r2(res.x), z: r2(res.z), r: Math.round(res.r * 1000) / 1000, y: r2(res.y), uid: mijnUid(), naam: mijnNaam };
+  if (bouwOnline) online.bouwPlaats(d).then(ok => { if (!ok) melding('Bouwen mislukt: de database weigert het (regels bijwerken?)'); });
+  else { plaatsGebouw('l' + Date.now().toString(36), d); bewaarLokaal(); }
+  geluid.hamer(); setTimeout(geluid.hamer, 300);
+  melding(`${BOUW[d.s].icoon} ${BOUW[d.s].naam} gebouwd!`);
+}
+const knop = (id, f) => $(id).addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); f(); });
+knop('b-bouw', () => { if (bouwModus) stopBouwModus(); else if ($('bouwmenu').style.display === 'block') sluitBouwmenu(); else openBouwmenu(); });
+knop('b-bouwdicht', sluitBouwmenu);
+knop('bb-links', () => { if (bouwModus) bouwModus.extra += Math.PI / 4; });
+knop('bb-rechts', () => { if (bouwModus) bouwModus.extra -= Math.PI / 4; });
+knop('bb-ok', () => bouwActie());
+knop('bb-stop', stopBouwModus);
+function gaZitten(x, z, r, y) { zit = { x, z, r, y }; snelheid.set(0, 0, 0); melding(mobiel ? 'Beweeg om op te staan' : 'Loop of spring om op te staan'); }
+function slapen() {
+  if (!(S.tijd > 0.76 || S.tijd < 0.22)) { praat([['', 'Je bent nog niet moe. Kom terug als het donker is.']]); return; }
+  $('slaap').style.opacity = 1;
+  setTimeout(() => { S.tijd = 0.27; melding('☀️ Goedemorgen! Je bent uitgerust.'); $('slaap').style.opacity = 0; bewaar(); }, 1500);
+}
+function ontdekEiland() {
+  const p = speler.position;
+  for (const e of EILANDEN) {
+    if (Math.hypot((p.x - e.x) / e.rx, (p.z - e.z) / e.rz) > 1 || hoogte(p.x, p.z) < 0) continue;
+    S.ontdekt ||= [];
+    if (!S.ontdekt.includes(e.naam)) { S.ontdekt.push(e.naam); melding(`🧭 Ontdekt: ${e.naam}`); geluid.pak(); bewaar(); }
+  }
+}
+
 // ---------- hoofdlus ----------
 const klok = new THREE.Clock();
 let spelBezig = false, bewaarTimer = 0, uiTimer = 0, beelden = 0;
@@ -971,6 +1378,13 @@ function lus() {
   waterUni.uTijd.value = t;
   if (spelBezig) { S.speeltijd += dt; updateSpeler(dt, t); stuurPositie(dt); }
   updateAnderen(dt, t);
+  if (spelBezig) updateBouw(t);
+  binnenHuis = false;
+  for (const gb of gebouwen.values()) if (gb.dak) { const p0 = gb.platsW[0], bin = inRect(p0, speler.position.x, speler.position.z) && speler.position.y < p0.y + 2.2; gb.dak.visible = !bin; if (bin) binnenHuis = true; }
+  for (const v of vlaggen) { const pa = v.geometry.attributes.position; for (let i = 0; i < pa.count; i++) { const x = pa.getX(i); pa.setZ(i, Math.sin(x * 3 - t * 6) * 0.15 * x / 1.6); } pa.needsUpdate = true; }
+  bouwVlammen.forEach((v, i) => { v.scale.set(1 + Math.sin(t * 13 + i) * 0.1, 1 + Math.sin(t * 17 + i * 2) * 0.2, 1); v.rotation.y = t * (i % 2 ? -2 : 2); });
+  for (const r of rook) { const f = (r.userData.f + t * 0.06) % 1; r.position.set(rookBasis.x + Math.sin(f * 9 + r.userData.f * 20) * 2 * f, rookBasis.y + f * 22, rookBasis.z + f * 6); r.scale.setScalar(3 + f * 12); r.material.opacity = (1 - f) * 0.55 * Math.min(1, f * 8); }
+  if (spelBezig) { ontdekTimer -= dt; if (ontdekTimer <= 0) { ontdekTimer = 1; ontdekEiland(); } }
   if (!inBoot) updateBootDrijven(t);
   updateCamera(dt);
   updateDag(dt);
@@ -1003,7 +1417,7 @@ function lus() {
   meeuwen.forEach(m => { const u = m.userData, a = t * u.v + u.f; m.position.set(u.cx + Math.cos(a) * u.rad, u.h + Math.sin(t * 0.5 + u.f) * 2, u.cz + Math.sin(a) * u.rad); m.rotation.y = -a + (u.v > 0 ? 0 : Math.PI); m.rotation.z = Math.sign(u.v) * -0.25; const f = Math.sin(t * 6 + u.f) * 0.5; u.l.rotation.z = f; u.r.rotation.z = -f; });
   // interactie-hint
   if (spelBezig) {
-    huidigDoel = inGesprek() ? null : zoekDoel();
+    huidigDoel = inGesprek() || bouwModus ? null : zoekDoel();
     const h = $('hint');
     if (huidigDoel) { h.innerHTML = `<kbd>${mobiel ? '✋' : 'E'}</kbd>${huidigDoel.tekst}`; h.style.display = 'block'; } else h.style.display = 'none';
     $('t-actie').style.opacity = huidigDoel || inGesprek() ? 1 : 0.45;
@@ -1080,6 +1494,7 @@ $('b-start').onclick = () => {
     chatActief = online.doeMee({ opSpeler, opWeg, opChat, opStatus: t => melding(t) });
     document.body.classList.toggle('online', chatActief); werkOnline();
   }
+  startBouw();
   if (!bewaard || !bewaard.gepakt) praat([
     ['', 'Je wordt wakker op een warm strand. Je hoofd bonkt. Achter je ligt je boot: lek geslagen, de mast gebroken.'],
     ['', 'Boven op de heuvel zie je een vuurtoren. Misschien woont daar iemand die je kan helpen.'],
@@ -1089,4 +1504,4 @@ $('b-start').onclick = () => {
 };
 $('b-opnieuw').onclick = async () => { if (confirm('Alle voortgang wissen en opnieuw beginnen?')) { localStorage.removeItem(opslagSleutel()); await online.wisOpslag(); location.reload(); } };
 // testhaak (handig voor geautomatiseerde tests)
-window.__spel = { beelden: () => beelden, opSpeler, opWeg, opChat, anderen, S, speler, boot, items, hoogte, zetSpelerOp, schatPos, vt, ruine, joostPos, wrakPos };
+window.__spel = { gebouwen, plaatsGebouw, controleer, EILANDEN, platforms, bouwActie, startBouwModus, kijk: v => { kijkHoek = v; }, cam: v => { camYaw = v; }, S2: () => ({ zit, inBoot, tijd: S.tijd }), beelden: () => beelden, opSpeler, opWeg, opChat, anderen, S, speler, boot, items, hoogte, zetSpelerOp, schatPos, vt, ruine, joostPos, wrakPos };
